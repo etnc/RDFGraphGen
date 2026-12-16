@@ -1,6 +1,9 @@
+import math
 import warnings
+from datetime import date, timedelta
+from decimal import Decimal
 
-from rdflib import SH, RDF, BNode, URIRef, Namespace, Literal
+from rdflib import SH, RDF, XSD, BNode, URIRef, Namespace, Literal
 
 SCH = Namespace("http://schema.org/")
 
@@ -188,6 +191,20 @@ def _strictest(current, value, lower_bound):
     except TypeError:  # values that cannot be compared
         pass
     return current
+
+
+def _next_value(bound, datatype):
+    """
+    The lowest value above bound, for a datatype whose values lie a step apart: the next integer for the integer
+    datatypes (ex:b > 0 is ex:b >= 1), the next day for xsd:date. None for other datatypes (e.g. xsd:decimal).
+    """
+    from rdf_graph_gen.value_generators import INTEGER_DATATYPES  # (it imports this module)
+    value = bound.toPython()
+    if datatype in INTEGER_DATATYPES and isinstance(value, (int, float, Decimal)):
+        return Literal(math.floor(value) + 1, datatype=XSD.integer)
+    if datatype == XSD.date and type(value) is date:
+        return Literal(value + timedelta(days=1), datatype=XSD.date)
+    return None
 
 
 def merge_shape_dictionaries(target, source):
@@ -609,7 +626,9 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
     # sh:lessThan and sh:lessThanOrEquals: the values of the other property must be greater than (or equal to) the
     # values of this property, so they are also above its lower bound. Otherwise, the other property could get a
     # value that leaves this one no valid value (e.g. 0, when this property is at least 0). The other property gets
-    # the datatype of this one if it has none. Repeated, so that chains (a < b < c) are handled as well.
+    # the datatype of this one if it has none. Repeated, so that chains (a < b < c) are handled as well: for integers
+    # and dates, a lower bound that this property must be above is raised to the next value first (a >= 0 and a < b
+    # give b > 0, so b >= 1, and b < c gives c > 1).
     for _ in range(len(property_pair_constraint_components)):
         for d in property_pair_constraint_components:
             this = sh_properties.get(property_key(d), d)  # all property shapes of this path, combined
@@ -624,7 +643,10 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
                     merge_shape_dictionaries(other_dictionary,
                                              {SH.minExclusive if strict else SH.minInclusive: this[SH.minInclusive]})
                 if this.get(SH.minExclusive) is not None:
-                    merge_shape_dictionaries(other_dictionary, {SH.minExclusive: this[SH.minExclusive]})
+                    lowest = _next_value(this[SH.minExclusive], this.get(SH.datatype))
+                    merge_shape_dictionaries(other_dictionary,
+                                             {SH.minExclusive: this[SH.minExclusive]} if lowest is None
+                                             else {SH.minExclusive if strict else SH.minInclusive: lowest})
 
     # sh:qualifiedValueShape: a qualified cardinality constraint, kept as one entry with its shape (parsed, or the
     # name of a named shape), its counts and sh:qualifiedValueShapesDisjoint. Property shapes with the same path can

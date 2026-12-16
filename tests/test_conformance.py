@@ -240,13 +240,25 @@ CASES = [
     case("lessThanOrEquals-leaves-a-valid-range", """ex:S a sh:NodeShape ;
             sh:property [ sh:path ex:lo ; sh:datatype xsd:integer ; sh:minInclusive 5 ; sh:lessThanOrEquals ex:hi ] ;
             sh:property [ sh:path ex:hi ; sh:datatype xsd:integer ; sh:minInclusive 0 ; sh:maxInclusive 5 ] ."""),
+    # in a chain, a lower bound rises by one step between integers (or days) per property: ex:a >= 0 gives ex:b >= 1
+    # and ex:c >= 2, so ex:c = 1, which leaves no integer for ex:b, is never generated
     case("lessThan-leaves-a-valid-range-in-a-chain", """ex:S a sh:NodeShape ;
             sh:property [ sh:path ex:a ; sh:datatype xsd:integer ; sh:minInclusive 0 ; sh:lessThan ex:b ] ;
             sh:property [ sh:path ex:b ; sh:datatype xsd:integer ; sh:maxInclusive 2 ; sh:lessThan ex:c ] ;
-            sh:property [ sh:path ex:c ; sh:datatype xsd:integer ; sh:maxInclusive 2 ] .""",
-         known_bug("a lower bound is passed along a chain as it is (ex:a >= 0 gives ex:b > 0 and ex:c > 0), not raised "
-                   "by the steps between integers (ex:c > 1), so ex:c = 1 leaves no integer for ex:b"),
-         pytest.mark.filterwarnings("ignore:Invalid int range")),
+            sh:property [ sh:path ex:c ; sh:datatype xsd:integer ; sh:maxInclusive 2 ] ."""),
+    case("lessThan-leaves-a-valid-range-in-a-chain-of-four", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:datatype xsd:integer ; sh:minInclusive 0 ; sh:lessThan ex:b ] ;
+            sh:property [ sh:path ex:b ; sh:datatype xsd:integer ; sh:lessThan ex:c ] ;
+            sh:property [ sh:path ex:c ; sh:datatype xsd:integer ; sh:lessThan ex:d ] ;
+            sh:property [ sh:path ex:d ; sh:datatype xsd:integer ; sh:maxInclusive 3 ] ."""),
+    case("lessThan-leaves-a-valid-range-in-a-chain-of-dates", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:datatype xsd:date ; sh:minInclusive "2020-01-01"^^xsd:date ; sh:lessThan ex:b ] ;
+            sh:property [ sh:path ex:b ; sh:datatype xsd:date ; sh:lessThan ex:c ] ;
+            sh:property [ sh:path ex:c ; sh:datatype xsd:date ; sh:maxInclusive "2020-01-03"^^xsd:date ] ."""),
+    case("lessThanOrEquals-and-lessThan-leave-a-valid-range-in-a-chain", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:datatype xsd:integer ; sh:minExclusive 0 ; sh:lessThanOrEquals ex:b ] ;
+            sh:property [ sh:path ex:b ; sh:datatype xsd:integer ; sh:lessThan ex:c ] ;
+            sh:property [ sh:path ex:c ; sh:datatype xsd:integer ; sh:maxInclusive 2 ] ."""),
     case("lessThan-other-property-not-declared", """ex:S a sh:NodeShape ;
             sh:property [ sh:path ex:lo ; sh:datatype xsd:integer ; sh:minInclusive 10 ; sh:lessThan ex:hi ] ."""),
     case("lessThan-other-property-declared-without-datatype", """ex:S a sh:NodeShape ;
