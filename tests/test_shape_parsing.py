@@ -100,6 +100,31 @@ def test_complex_property_paths_are_skipped_with_a_warning(path, text):
     assert list(shape["properties"]) == [URIRef(EX + "q")]
 
 
+@pytest.mark.parametrize("path, message, steps", [
+    ("( sh:inversePath ex:a sh:inversePath ex:b )",
+     "The property path sh:inversePath/ex:a/sh:inversePath/ex:b has sh:inversePath as a step, so SHACL reads it as a "
+     "predicate; did you mean [ sh:inversePath ex:a ] and [ sh:inversePath ex:b ]?",
+     [(SH.inversePath, False), ("a", False), (SH.inversePath, False), ("b", False)]),
+    ("( ex:a sh:inversePath ex:b sh:oneOrMorePath ex:c )",
+     "The property path ex:a/sh:inversePath/ex:b/sh:oneOrMorePath/ex:c has sh:inversePath and sh:oneOrMorePath as "
+     "steps, so SHACL reads them as predicates; did you mean [ sh:inversePath ex:b ] and [ sh:oneOrMorePath ex:c ]?",
+     [("a", False), (SH.inversePath, False), ("b", False), (SH.oneOrMorePath, False), ("c", False)]),
+    # nested in an inverse path, and the last step: there is nothing to suggest
+    ("[ sh:inversePath ( ex:a sh:inversePath ) ]",
+     "The property path ^(ex:a/sh:inversePath) has sh:inversePath as a step, so SHACL reads it as a predicate. The "
+     "path is generated as SHACL reads it.",
+     [(SH.inversePath, True), ("a", True)]),
+])
+def test_a_path_operator_listed_as_a_step_produces_a_warning(path, message, steps):
+    # e.g. ( sh:inversePath ex:a ) instead of ( [ sh:inversePath ex:a ] ): valid RDF, in which SHACL reads the
+    # operator as a predicate, so the path is generated as it is read
+    with pytest.warns(UserWarning, match=re.escape(message)):
+        shape = parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ; sh:minCount 1 ] .")
+    (property_dictionary,) = shape["properties"].values()
+    assert property_dictionary["path_steps"] == [(p if isinstance(p, URIRef) else URIRef(EX + p), inverse)
+                                                 for p, inverse in steps]
+
+
 def test_languageIn_is_parsed_as_a_list_and_combined_with_the_tags_both_lists_allow():
     shape = parse_shape("""
         ex:S a sh:NodeShape ;

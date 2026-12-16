@@ -420,6 +420,11 @@ CASES = [
             sh:minCount 1 ; sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ] ] ."""),
     case("sequence-path-with-an-inverse-step", """ex:S a sh:NodeShape ;
             sh:property [ sh:path ( ex:a [ sh:inversePath ex:b ] ) ; sh:minCount 1 ] ."""),
+    # a path operator listed as a step (a mistake for [ sh:inversePath ex:a ]): SHACL reads it as a predicate, and
+    # it is generated that way, with a warning
+    case("sequence-path-with-a-path-operator-as-a-step", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ( sh:inversePath ex:a sh:inversePath ex:b ) ; sh:minCount 1 ] .""",
+         pytest.mark.filterwarnings("ignore:The property path")),
     case("inverse-of-a-sequence-path", """ex:S a sh:NodeShape ;
             sh:property [ sh:path [ sh:inversePath ( ex:a ex:b ) ] ; sh:minCount 1 ] .""",
          validator_bug("the inverse of the sequence path ex:a/ex:b is evaluated as ^ex:a/^ex:b instead of ^ex:b/^ex:a "

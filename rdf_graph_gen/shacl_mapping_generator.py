@@ -111,6 +111,52 @@ def warn_unsupported_path(path, shapes_graph):
                   f"are); the property is not generated.", stacklevel=2)
 
 
+# The SHACL path operators: each is the predicate of a blank node in a property path, e.g. [ sh:inversePath ex:p ]
+PATH_OPERATORS = (SH.inversePath, SH.alternativePath, SH.zeroOrMorePath, SH.oneOrMorePath, SH.zeroOrOnePath)
+
+
+def _path_operators_used_as_steps(path, shapes_graph):
+    """
+    The path operators that are plain members of an RDF list in a property path, each with the list member after it
+    (None if there is none): ( sh:inversePath ex:p ) gives [(sh:inversePath, ex:p)].
+    """
+    if isinstance(path, URIRef):
+        return []
+    found = []
+    if (path, RDF.first, None) in shapes_graph:  # a sequence path, or the list of an alternative path
+        members = get_list_from_shacl_list(path, shapes_graph)
+        for member, following in zip(members, members[1:] + [None]):
+            if member in PATH_OPERATORS:
+                found.append((member, following))
+            else:
+                found += _path_operators_used_as_steps(member, shapes_graph)
+        return found
+    for operator in PATH_OPERATORS:
+        for argument in shapes_graph.objects(path, operator):
+            found += _path_operators_used_as_steps(argument, shapes_graph)
+    return found
+
+
+def warn_if_path_operators_are_steps(path, shapes_graph):
+    """
+    Warn if a property path lists a path operator as a step, e.g. ( sh:inversePath ex:p ) instead of
+    ( [ sh:inversePath ex:p ] ). That is valid RDF, and SHACL reads the operator as a predicate, so the path is
+    generated that way (the data has triples with the operator as their predicate); but it is almost certainly a
+    mistake.
+    """
+    misused = _path_operators_used_as_steps(path, shapes_graph)
+    if not misused:
+        return
+    operators = list(dict.fromkeys(path_to_text(operator, shapes_graph) for operator, _ in misused))
+    steps, reading = ("a step", "it as a predicate") if len(operators) == 1 else ("steps", "them as predicates")
+    suggestions = [f"[ {path_to_text(operator, shapes_graph)} {path_to_text(following, shapes_graph)} ]"
+                   for operator, following in misused
+                   if isinstance(following, URIRef) and following not in PATH_OPERATORS]
+    hint = f"; did you mean {' and '.join(suggestions)}?" if suggestions else "."
+    warnings.warn(f"The property path {path_to_text(path, shapes_graph)} has {' and '.join(operators)} as {steps}, "
+                  f"so SHACL reads {reading}{hint} The path is generated as SHACL reads it.", stacklevel=2)
+
+
 def parameter_values(shape_dictionary, parameter):
     """All values of a constraint parameter in a shape dictionary (an empty list if it has none)."""
     values = shape_dictionary.get("values", {}).get(parameter)
@@ -528,6 +574,7 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
                 if steps is not None:
                     # a sequence or inverse path: its values are reached through these steps, one by one
                     shape_dictionary["path_steps"] = steps
+                    warn_if_path_operators_are_steps(o, shapes_graph)
                 else:
                     # a property shape used in sh:and, sh:or or sh:xone with an unsupported path (see above)
                     warn_unsupported_path(o, shapes_graph)
