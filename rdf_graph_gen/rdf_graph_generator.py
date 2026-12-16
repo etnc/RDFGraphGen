@@ -103,6 +103,48 @@ def _values(result, node, path, property_dictionary):
     return nodes
 
 
+def _steps(property_dictionary):
+    """The steps of a property's path, as (predicate, inverse) pairs (see path_steps): one for a predicate path."""
+    return property_dictionary.get("path_steps") or [(property_dictionary.get(SH.path), False)]
+
+
+def _reverse_steps(property_dictionary):
+    """The steps of the reverse of a property's path, from a value back to the node: ex:a/^ex:b gives ex:b/^ex:a."""
+    return [(predicate, not inverse) for predicate, inverse in reversed(_steps(property_dictionary))]
+
+
+def _incoming(parent, shape_dictionary):
+    """
+    For a value of a property shape: the parent, which the value is linked to after it is generated (see _add_value),
+    with the steps of the path from the value back to it. None for an entity of a node shape.
+    """
+    if parent is None or shape_dictionary.get(SH.path) is None:
+        return None
+    return parent, _reverse_steps(shape_dictionary)
+
+
+def _counts(property_dictionary, incoming):
+    """
+    The minimum and maximum number of values that are generated for a property of an entity (one, without
+    sh:minCount). incoming: the entity that this entity is a value of, with the steps of the path back to it (see
+    dictionary_to_rdf_graph), or None. The two are linked after this entity is generated, and that link makes the
+    other entity a value of this entity's property with these steps, so it counts as one of its values.
+    """
+    min_count = int(property_dictionary.get(SH.minCount, "1"))
+    max_count = int(property_dictionary.get(SH.maxCount, min_count))
+    if incoming is None or _steps(property_dictionary) != incoming[1]:
+        return min_count, max_count
+    kind = property_dictionary.get(SH.nodeKind)
+    broken = ("sh:maxCount" if SH.maxCount in property_dictionary and max_count < 1
+              else "sh:nodeKind" if kind is not None and not has_node_kind(incoming[0], {kind}) else None)
+    if broken:
+        warnings.warn(f"The entity that a value belongs to is also a value of the value's property "
+                      f"{property_dictionary.get(SH.path)} (the reverse path), which breaks its {broken}: the "
+                      f"generated data cannot conform.", stacklevel=2)
+    max_count = max(max_count - 1, 0)
+    return min(max(min_count - 1, 0), max_count), max_count
+
+
 # sh:nodeKind values that do not allow literals
 NON_LITERAL_NODE_KINDS = {SH.IRI, SH.BlankNode, SH.BlankNodeOrIRI}
 
@@ -413,7 +455,7 @@ def _within_qualified_maxima(result, node, path, property_dictionary, candidate,
 
 def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictionary,
                             property_pair_constraint_components_parent, parent_class, batchID, final_attempt=False,
-                            ancestors=(), node_kind=None, checked=False, iri_form=None):
+                            ancestors=(), node_kind=None, checked=False, iri_form=None, incoming=None):
     # initialization
     property_pair_constraint_components = []
     global COUNTER, BNODE_COUNTER
@@ -440,7 +482,8 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
     if (xone_lists or negated_shapes) and not checked:
         return _generate_checked(xone_lists, negated_shapes, lambda: dictionary_to_rdf_graph(
             postponed_shape, shape_name, result, parent, dictionary, property_pair_constraint_components_parent,
-            parent_class, batchID, final_attempt, ancestors, node_kind, checked=True, iri_form=iri_form), result,
+            parent_class, batchID, final_attempt, ancestors, node_kind, checked=True, iri_form=iri_form,
+            incoming=incoming), result,
             dictionary, batchID)
 
     # A shape can have several sh:xone, sh:and and sh:or lists, and each of them must hold, so each list is used.
@@ -619,7 +662,8 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                 entity_shape["properties"] = properties
         entity = dictionary_to_rdf_graph(entity_shape, node_shapes[0], result, None, dictionary, [], sh_class, batchID,
                                          ancestors=ancestors, node_kind=shape_dictionary.get(SH.nodeKind),
-                                         iri_form=_iri_form(shape_dictionary))
+                                         iri_form=_iri_form(shape_dictionary),
+                                         incoming=incoming or _incoming(parent, shape_dictionary))
         linked = (entity, SH.description, node_shapes[0]) in result  # not for entities of closed shapes
         for name in node_shapes[1:]:
             _link_to_shape(result, entity, name, linked)
@@ -627,11 +671,15 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
 
     # for each nested property generate a rdf graph recursively
     if properties:
+        # incoming: the entity that this node becomes a value of, with the steps of the path back to it (an entity of
+        # sh:node gets it from the value of the property shape). The property of this node with these steps
+        # already has that entity as a value once the two are linked, so it counts as one of its values (see _counts).
+        incoming = incoming or _incoming(parent, shape_dictionary)
         for key, value in properties.items():
             
-            # the min count of the property that is generated (generate at least 1)
-            sh_min_count = int(value.get(SH.minCount, "1"))
-            sh_max_count = int(value.get(SH.maxCount, sh_min_count))
+            # the min count of the property that is generated (generate at least 1), without the values it gets when
+            # this node is linked to the entity that it is a value of
+            sh_min_count, sh_max_count = _counts(value, incoming)
             
             # check if property has hasValue, and if it has add one tuple and go on with that property
             # sh:hasValue: each of its values must be one of the values (a property can have several)
@@ -648,6 +696,9 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             # from the top-level entity, generate only the required number of values, using earlier entities of that
             # shape where possible (e.g. a cycle P2 knows P1), so that generation ends
             earlier = _earlier_entities(ancestors, _value_shape(value, dictionary), node)
+            if earlier is not None and incoming is not None and _steps(value) == incoming[1]:
+                # the entity that this node is a value of is already one of the values (see _counts)
+                earlier = [entity for entity in earlier if entity != incoming[0]]
             count = max(sh_min_count, 0) if earlier is not None else random.randint(sh_min_count, sh_max_count)
             count = max(count, _number_of_equal_values(value, result, node))
 
@@ -706,8 +757,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
         while postponed:
             still_postponed = []
             for value in postponed:
-                sh_min_count = int(value.get(SH.minCount, "1"))
-                sh_max_count = int(value.get(SH.maxCount, sh_min_count))
+                sh_min_count, sh_max_count = _counts(value, incoming)
                 count = max(random.randint(sh_min_count, sh_max_count), _number_of_equal_values(value, result, node))
                 for i in range(0, count):
                     generated_prop = dictionary_to_rdf_graph(value, None, result, node, dictionary, still_postponed,

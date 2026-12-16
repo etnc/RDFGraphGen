@@ -126,6 +126,36 @@ def test_property_shapes_with_the_same_path_written_differently_are_combined():
         assert len(values) == 1 and isinstance(values[0], URIRef), f"{entity} has the values {values}"
 
 
+def test_at_the_recursion_limit_the_entity_that_a_value_belongs_to_counts_once():
+    # Each R has exactly two links, and each link two ends (R entities), so the shapes use each other until the
+    # recursion limit. The R that a link is generated for is already one of its ends, and the link one of the R's
+    # links, so it is not used again as an earlier entity: that would add no value, and leave an R with one link.
+    shapes = parse_turtle("""
+        ex:R a sh:NodeShape ;
+            sh:property [ sh:path [ sh:inversePath ex:end ] ; sh:node ex:L ; sh:minCount 2 ; sh:maxCount 2 ] .
+        ex:L a sh:NodeShape ; sh:property [ sh:path ex:end ; sh:node ex:R ; sh:minCount 2 ; sh:maxCount 2 ] .
+    """)
+    end = URIRef("http://example.org/end")
+    graph = generate_graph(shapes, 5, seed=1)
+    resources = set(graph.subjects(SH.description, URIRef("http://example.org/R")))
+    assert len(resources) > 5  # nested entities up to the recursion limit
+    assert {len(set(graph.subjects(end, r))) for r in resources} == {2}
+    links = set(graph.subjects(SH.description, URIRef("http://example.org/L")))
+    assert all(len(set(graph.objects(link, end))) >= 2 for link in links)
+
+
+@pytest.mark.parametrize("constraint, broken", [("sh:maxCount 0", "sh:maxCount"),
+                                                ("sh:nodeKind sh:BlankNode", "sh:nodeKind")])
+def test_a_value_that_cannot_have_its_entity_as_a_value_produces_a_warning(constraint, broken):
+    # the link from an S entity (an IRI) to its value makes the S entity a value of the value's ^ex:p
+    shapes = parse_turtle(f"""
+        ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:node ex:T ; sh:minCount 1 ; sh:maxCount 1 ] .
+        ex:T a sh:NodeShape ; sh:property [ sh:path [ sh:inversePath ex:p ] ; {constraint} ] .
+    """)
+    with pytest.warns(UserWarning, match=f"which breaks its {broken}: the generated data cannot conform"):
+        generate_graph(shapes, 3, seed=1)
+
+
 @pytest.mark.parametrize("min_count", [0, 1])
 def test_recursion_is_limited_and_reuses_earlier_entities(min_count):
     shapes = parse_turtle(f"""

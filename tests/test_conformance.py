@@ -420,6 +420,18 @@ CASES = [
             sh:minCount 1 ; sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ] ] ."""),
     case("sequence-path-with-an-inverse-step", """ex:S a sh:NodeShape ;
             sh:property [ sh:path ( ex:a [ sh:inversePath ex:b ] ) ; sh:minCount 1 ] ."""),
+    # the link from an entity to its value makes the entity a value of the value's property with the reverse path:
+    # it counts as one of that property's values
+    case("a-value-linked-back-through-an-inverse-path", """ex:S a sh:NodeShape ; sh:targetClass ex:Node ;
+            sh:property [ sh:path [ sh:inversePath ex:end ] ; sh:node ex:Link ; sh:minCount 1 ; sh:maxCount 1 ] .
+            ex:Link a sh:NodeShape ; sh:property [ sh:path ex:end ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
+    case("a-value-linked-back-through-a-forward-path", """ex:Book a sh:NodeShape ;
+            sh:property [ sh:path ex:author ; sh:node ex:Person ; sh:minCount 1 ; sh:maxCount 3 ] .
+            ex:Person a sh:NodeShape ;
+            sh:property [ sh:path [ sh:inversePath ex:author ] ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("a-value-with-nested-properties-linked-back", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:maxCount 2 ;
+                          sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:minCount 1 ; sh:maxCount 1 ] ] ."""),
     # a path operator listed as a step (a mistake for [ sh:inversePath ex:a ]): SHACL reads it as a predicate, and
     # it is generated that way, with a warning
     case("sequence-path-with-a-path-operator-as-a-step", """ex:S a sh:NodeShape ;
