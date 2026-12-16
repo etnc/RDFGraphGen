@@ -89,6 +89,17 @@ def path_steps(path, shapes_graph):
     return None
 
 
+def property_key(property_dictionary):
+    """
+    The key of a property shape in the "properties" of a shape dictionary: the IRI of a predicate path, and the
+    steps of a sequence or inverse path (see path_steps). Property shapes with the same path are combined under one
+    key, since all of them must hold. Each property shape writes a complex path as a blank node of its own, so the
+    steps, not the node, tell whether two paths are the same (^(ex:a/ex:b) is also the same path as ^ex:b/^ex:a).
+    """
+    steps = property_dictionary.get("path_steps")
+    return tuple(steps) if steps else property_dictionary.get(SH.path)
+
+
 def warn_if_literal_values_are_required(property_dictionary, shapes_graph):
     """
     The values of a path that ends with an inverse step are the subjects of triples, so they cannot be literals:
@@ -527,18 +538,14 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
                 shape_dictionary["unsupported"] = True  # its conformance cannot be checked (see checker.py)
                 continue
 
-            # Retrieve or initialize property dictionary for the current property path
-            property_dict = sh_properties.get(property_path, {})
-
             # Recursively call the function to process nested shapes within the property
             new_prop_dict = shape_to_dictionary(o, shapes_graph, property_pair_constraint_components)
 
-            # Update the existing property dictionary with the new old_shapes
-            # several property shapes with the same path must all hold
+            # several property shapes with the same path must all hold: they are combined under the key of the path
+            key = property_key(new_prop_dict)
+            property_dict = sh_properties.get(key, {})
             merge_shape_dictionaries(property_dict, new_prop_dict)
-
-            # Update the sh_properties dictionary with the updated property dictionary
-            sh_properties[property_path] = property_dict
+            sh_properties[key] = property_dict
 
         elif p == URIRef(SH['in']):
             # Handle SH:in property
@@ -605,7 +612,7 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
     # the datatype of this one if it has none. Repeated, so that chains (a < b < c) are handled as well.
     for _ in range(len(property_pair_constraint_components)):
         for d in property_pair_constraint_components:
-            this = sh_properties.get(d.get(SH.path), d)  # all property shapes of this path, combined
+            this = sh_properties.get(property_key(d), d)  # all property shapes of this path, combined
             for pair, strict in ((SH.lessThan, True), (SH.lessThanOrEquals, False)):
                 other = d.get(pair)
                 if other is None:

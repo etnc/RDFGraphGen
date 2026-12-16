@@ -460,6 +460,19 @@ CASES = [
             sh:property [ sh:path ex:p ; sh:minInclusive 1 ; sh:maxInclusive 45 ; sh:maxCount 3 ] ."""),
     case("two-property-shapes-with-the-same-path-and-sh-in", """ex:S a sh:NodeShape ;
             sh:property [ sh:path ex:p ; sh:in ("a" "b" "c") ] ; sh:property [ sh:path ex:p ; sh:in ("b" "c" "d") ] ."""),
+    # the same complex path: each property shape writes it as a blank node of its own
+    case("two-property-shapes-with-the-same-inverse-path", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:nodeKind sh:IRI ] ."""),
+    case("two-property-shapes-with-the-same-sequence-path", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ( ex:a ex:b ) ; sh:datatype xsd:integer ] ."""),
+    case("the-same-inverse-path-in-a-branch", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:and ( [ sh:path [ sh:inversePath ex:p ] ; sh:nodeKind sh:IRI ] ) ."""),
+    case("the-same-inverse-path-in-a-shape-of-sh-node", """ex:S a sh:NodeShape ; sh:node ex:T ;
+            sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:minCount 2 ; sh:maxCount 2 ] .
+            ex:T a sh:NodeShape ; sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:nodeKind sh:IRI ] ."""),
     case("and-keeps-the-stricter-bound", """ex:S a sh:NodeShape ;
             sh:property [ sh:path ex:p ; sh:datatype xsd:integer ; sh:minInclusive 40 ; sh:maxInclusive 45 ] ;
             sh:and ( [ sh:property [ sh:path ex:p ; sh:minInclusive 1 ] ] ) ."""),

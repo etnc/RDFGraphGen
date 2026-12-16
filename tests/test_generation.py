@@ -109,6 +109,23 @@ def test_values_are_reachable_through_the_path(shacl_path, sparql_path):
         assert row.n.toPython() == 2, f"{entity} has {row.n} values through {sparql_path}"
 
 
+def test_property_shapes_with_the_same_path_written_differently_are_combined():
+    # ^(ex:a/ex:b) and ^ex:b/^ex:a are the same path, so both property shapes constrain the same values: exactly one
+    # value, an IRI (checked with SPARQL, since pySHACL evaluates the inverse of a sequence path incorrectly)
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ;
+            sh:property [ sh:path [ sh:inversePath ( ex:a ex:b ) ] ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ( [ sh:inversePath ex:b ] [ sh:inversePath ex:a ] ) ; sh:nodeKind sh:IRI ] .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    entities = set(graph.subjects(SH.description, None))
+    assert len(entities) == 10
+    query = "PREFIX ex: <http://example.org/> SELECT DISTINCT ?v WHERE { ?entity ^ex:b/^ex:a ?v }"
+    for entity in entities:
+        values = [row.v for row in graph.query(query, initBindings={"entity": entity})]
+        assert len(values) == 1 and isinstance(values[0], URIRef), f"{entity} has the values {values}"
+
+
 @pytest.mark.parametrize("min_count", [0, 1])
 def test_recursion_is_limited_and_reuses_earlier_entities(min_count):
     shapes = parse_turtle(f"""

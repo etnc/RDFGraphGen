@@ -60,7 +60,7 @@ def _branch_as_node_shape(branch):
         return branch
     if not isinstance(sh_path, URIRef) and not branch.get("path_steps"):
         return None
-    return {"properties": {sh_path: branch}}
+    return {"properties": {property_key(branch): branch}}
 
 
 def _ends_with_inverse_step(property_dictionary):
@@ -669,7 +669,8 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                                            and _within_qualified_maxima(result, node, key, value, candidate, dictionary)),
                         result, batchID)
                     if generated_prop is None:
-                        warnings.warn(f"No value of {key} that counts for its sh:qualifiedValueShape was found.",
+                        warnings.warn(f"No value of {value.get(SH.path)} that counts for its sh:qualifiedValueShape "
+                                      f"was found.",
                                       stacklevel=2)
                         break
                     _add_value(result, node, key, value, generated_prop, batchID)

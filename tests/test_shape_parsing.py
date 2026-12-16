@@ -62,6 +62,31 @@ def test_property_shapes_with_the_same_path_are_combined():
     assert p[SH.datatype] == URIRef("http://www.w3.org/2001/XMLSchema#integer")  # given in only one of them
 
 
+@pytest.mark.parametrize("first, second", [
+    ("[ sh:inversePath ex:p ]", "[ sh:inversePath ex:p ]"),
+    ("( ex:a [ sh:inversePath ex:b ] )", "( ex:a [ sh:inversePath ex:b ] )"),
+    ("[ sh:inversePath ( ex:a ex:b ) ]", "( [ sh:inversePath ex:b ] [ sh:inversePath ex:a ] )"),  # written differently
+])
+def test_property_shapes_with_the_same_complex_path_are_combined(first, second):
+    # each property shape writes a complex path as a blank node of its own, so the paths are compared by their steps
+    shape = parse_shape(f"""
+        ex:S a sh:NodeShape ;
+            sh:property [ sh:path {first} ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path {second} ; sh:nodeKind sh:IRI ] .
+    """)
+    (p,) = shape["properties"].values()
+    assert (p[SH.minCount], p[SH.maxCount], p[SH.nodeKind]) == (Literal(2), Literal(2), SH.IRI)
+
+
+def test_property_shapes_with_different_complex_paths_are_kept_apart():
+    shape = parse_shape("""
+        ex:S a sh:NodeShape ;
+            sh:property [ sh:path ( ex:a ex:b ) ; sh:minCount 1 ] ; sh:property [ sh:path ( ex:b ex:a ) ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:a ; sh:minCount 1 ] ; sh:property [ sh:path [ sh:inversePath ex:a ] ; sh:minCount 1 ] .
+    """)
+    assert len(shape["properties"]) == 4
+
+
 @pytest.mark.parametrize("path, steps", [
     ("( ex:a ex:b ex:c )", [("a", False), ("b", False), ("c", False)]),
     ("[ sh:inversePath ex:p ]", [("p", True)]),
