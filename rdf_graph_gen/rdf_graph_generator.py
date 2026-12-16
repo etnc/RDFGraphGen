@@ -262,6 +262,65 @@ def _earlier_entities(ancestors, value_shape, node):
     return [entity for entity in earlier if entity != node]
 
 
+# The entities whose properties are being generated: those on the path from the top-level entity to the entity that
+# is generated now, which are the earlier entities that can be used as values at the recursion limit. For each: its
+# properties, the link to the entity that it is a value of (see _incoming), the number of values of each property as
+# far as it is known ("values"), and the properties whose number of values is already chosen ("planned").
+_UNFINISHED = {}
+
+# At the recursion limit, an earlier entity is used as a value only if it has room for one more value of its property
+# with the reverse path (see _has_room). If none has room, a new entity is generated instead, until the shape occurs
+# REUSE_LIMIT times on the path: then the nearest earlier entity is used anyway, so that generation always ends.
+REUSE_LIMIT = 2 * RECURSION_LIMIT
+
+
+def _unfinished_property(entity, steps):
+    """
+    For an unfinished entity (see _UNFINISHED): its record, and the key and the property shape of its property with
+    these steps; None if it has no such property (then nothing limits its values through these steps).
+    """
+    record = _UNFINISHED.get(entity)
+    if record is None:
+        return None
+    return next(((record, key, prop) for key, prop in record["properties"].items() if _steps(prop) == steps), None)
+
+
+def _has_room(entity, steps):
+    """Whether an unfinished entity can get one more value of its property with these steps (see sh:maxCount)."""
+    found = _unfinished_property(entity, steps)
+    if found is None or found[2].get(SH.maxCount) is None:
+        return True
+    record, key, prop = found
+    known = record["values"].get(key, 0)
+    if key not in record["planned"] and record["incoming"] is not None and record["incoming"][1] == steps:
+        known += 1  # the link to the entity that it is a value of (see _counts)
+    return known < int(prop[SH.maxCount])
+
+
+def _earlier_value(earlier, property_dictionary, ancestors, value_shape):
+    """
+    At the recursion limit: the earlier entity to use as the next value of a property, or None to generate a new
+    entity. Using an earlier entity as a value also gives it a value of its property with the reverse path, so the
+    nearest one that has room for that value is used (see _has_room), and the value is counted. If none has room, a
+    new entity is generated, unless the shape already occurs REUSE_LIMIT times on the path: then the nearest one is
+    used anyway, with a warning.
+    """
+    steps = _reverse_steps(property_dictionary)
+    chosen = next((entity for entity in earlier if _has_room(entity, steps)), None)
+    if chosen is None and earlier and sum(shape == value_shape for shape, _ in ancestors) >= REUSE_LIMIT:
+        chosen = earlier[0]
+        path = "/".join(f"^{p.n3()}" if inverse else p.n3() for p, inverse in steps)
+        warnings.warn(f"At the recursion limit, no earlier entity of {value_shape.n3()} has room for another value of "
+                      f"{path} (sh:maxCount); one gets it anyway, so the generated data cannot conform.", stacklevel=2)
+    if chosen is not None:
+        earlier.remove(chosen)
+        found = _unfinished_property(chosen, steps)
+        if found is not None:
+            record, key, _ = found
+            record["values"][key] = record["values"].get(key, 0) + 1
+    return chosen
+
+
 # The IRIs of generated entities start with this base IRI, unless another one is given (--base-iri)
 DEFAULT_BASE_IRI = "http://example.org/ns#"
 
@@ -675,11 +734,15 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
         # sh:node gets it from the value of the property shape). The property of this node with these steps
         # already has that entity as a value once the two are linked, so it counts as one of its values (see _counts).
         incoming = incoming or _incoming(parent, shape_dictionary)
+        unfinished = _UNFINISHED[node] = {"properties": properties, "incoming": incoming, "values": {}, "planned": set()}
         for key, value in properties.items():
             
             # the min count of the property that is generated (generate at least 1), without the values it gets when
-            # this node is linked to the entity that it is a value of
+            # this node is linked to the entity that it is a value of, and without the values that entities further
+            # down the path already gave it by using this node as their value at the recursion limit
             sh_min_count, sh_max_count = _counts(value, incoming)
+            added = unfinished["values"].get(key, 0)
+            sh_min_count, sh_max_count = max(sh_min_count - added, 0), max(sh_max_count - added, 0)
             
             # check if property has hasValue, and if it has add one tuple and go on with that property
             # sh:hasValue: each of its values must be one of the values (a property can have several)
@@ -695,12 +758,18 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             # Recursion: if the values are entities of a shape that already occurs RECURSION_LIMIT times on the path
             # from the top-level entity, generate only the required number of values, using earlier entities of that
             # shape where possible (e.g. a cycle P2 knows P1), so that generation ends
-            earlier = _earlier_entities(ancestors, _value_shape(value, dictionary), node)
-            if earlier is not None and incoming is not None and _steps(value) == incoming[1]:
+            value_shape_name = _value_shape(value, dictionary)
+            earlier = _earlier_entities(ancestors, value_shape_name, node)
+            linked_back = incoming is not None and _steps(value) == incoming[1]
+            if earlier is not None and linked_back:
                 # the entity that this node is a value of is already one of the values (see _counts)
                 earlier = [entity for entity in earlier if entity != incoming[0]]
             count = max(sh_min_count, 0) if earlier is not None else random.randint(sh_min_count, sh_max_count)
             count = max(count, _number_of_equal_values(value, result, node))
+
+            # the number of values that the property will have, for _has_room (values given to it later count too)
+            unfinished["values"][key] = linked_back + added + len(has_values) + max(count, 0)
+            unfinished["planned"].add(key)
 
             # Qualified cardinality constraints (sh:qualifiedValueShape): first the values that count for them (from
             # the property shape combined with the qualified shape; for disjoint shapes, values that do not conform to
@@ -729,8 +798,9 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
 
             for i in range(0, count):
                 postponed_before = len(property_pair_constraint_components)
-                if earlier:
-                    generated_prop = earlier.pop(0)
+                reused = _earlier_value(earlier, value, ancestors, value_shape_name) if earlier is not None else None
+                if reused is not None:
+                    generated_prop = reused
                 elif any(entry["max"] is not None for entry in qualified):
                     # other values must not raise a count above sh:qualifiedMaxCount
                     generated_prop = _generate_value_until(
@@ -772,6 +842,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                 forced = next((value for value in still_postponed if not _partners(value) & waiting_for),
                               still_postponed[0])
             postponed = still_postponed
+        del _UNFINISHED[node]
         return typed(node)
 
     # if sh:in exists, return a value from it's predefined set. 
@@ -867,6 +938,7 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
                                         base_iri=DEFAULT_BASE_IRI):
     global COUNTER, BNODE_COUNTER
     COUNTER, BNODE_COUNTER = 100, 0  # identifiers are unique per batch (batchID) and independent of the process
+    _UNFINISHED.clear()  # left over only if an earlier generation failed
 
     result_graph = GeneratedGraph(provenance=provenance, base_iri=base_iri)
     result_graph.bind("schemaorg", SCH)

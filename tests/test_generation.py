@@ -126,6 +126,7 @@ def test_property_shapes_with_the_same_path_written_differently_are_combined():
         assert len(values) == 1 and isinstance(values[0], URIRef), f"{entity} has the values {values}"
 
 
+@pytest.mark.filterwarnings("ignore:At the recursion limit")  # see the next test
 def test_at_the_recursion_limit_the_entity_that_a_value_belongs_to_counts_once():
     # Each R has exactly two links, and each link two ends (R entities), so the shapes use each other until the
     # recursion limit. The R that a link is generated for is already one of its ends, and the link one of the R's
@@ -142,6 +143,23 @@ def test_at_the_recursion_limit_the_entity_that_a_value_belongs_to_counts_once()
     assert {len(set(graph.subjects(end, r))) for r in resources} == {2}
     links = set(graph.subjects(SH.description, URIRef("http://example.org/L")))
     assert all(len(set(graph.objects(link, end))) >= 2 for link in links)
+
+
+def test_at_the_recursion_limit_an_entity_without_room_is_used_only_after_a_warning():
+    # Each R has exactly two links and each link exactly two ends, and the earlier entities on the path already have
+    # all of them, so none has room for another value. New entities are generated instead, until a shape occurs
+    # REUSE_LIMIT times on the path; then an earlier entity is used anyway, with a warning, so that generation ends.
+    shapes = parse_turtle("""
+        ex:R a sh:NodeShape ;
+            sh:property [ sh:path [ sh:inversePath ex:end ] ; sh:node ex:L ; sh:minCount 2 ; sh:maxCount 2 ] .
+        ex:L a sh:NodeShape ; sh:property [ sh:path ex:end ; sh:node ex:R ; sh:minCount 2 ; sh:maxCount 2 ] .
+    """)
+    with pytest.warns(UserWarning, match=r"no earlier entity of <http://example.org/L> has room for another value of "
+                                         r"<http://example.org/end> \(sh:maxCount\)"):
+        graph = generate_graph(shapes, 2, seed=1)
+    end = URIRef("http://example.org/end")
+    links = set(graph.subjects(SH.description, URIRef("http://example.org/L")))
+    assert any(len(set(graph.objects(link, end))) > 2 for link in links)  # the ones that got a value anyway
 
 
 @pytest.mark.parametrize("constraint, broken", [("sh:maxCount 0", "sh:maxCount"),

@@ -103,7 +103,7 @@ For some Schema.org properties of persons, books, movies and TV series (e.g. nam
 Known limitations:
 - The constraints are satisfied one value at a time, not solved together, so combinations that leave very few possible values can fail, e.g. a chain of `sh:lessThan` between integers with tight bounds.
 - `sh:not` is satisfied by avoiding the values of `sh:in` and `sh:hasValue` in the negated shape, and otherwise by generating again until the negated shape does not hold. Data that must break a shape that the generated values usually satisfy (e.g. `sh:not [ sh:datatype xsd:string ]` for a property without a datatype) is not generated.
-- A shape that uses itself, directly or through other shapes, is generated up to three levels deep; deeper values reuse entities generated before.
+- A shape that uses itself, directly or through other shapes, is generated up to three levels deep; deeper values reuse entities generated before, if they have room for another value of the reverse path (`sh:maxCount`). If none has, new entities are generated for up to three more levels, and then an entity is reused anyway, with a warning. So a structure that has to close, such as resources with exactly two links each and links with exactly two ends each, does not conform.
 - `sh:flags` is not used for generation: the values match the pattern without flags, which is enough for the flags `i`, `m` and `s`.
 - pySHACL evaluates the inverse of a sequence path (`[ sh:inversePath ( ex:a ex:b ) ]`) incorrectly, so `--validate` can report violations of such paths that are not there.
 

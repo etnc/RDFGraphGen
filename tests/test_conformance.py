@@ -390,6 +390,19 @@ CASES = [
     case("self-recursive-shape", """ex:P a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:datatype xsd:string ] ;
             sh:property [ sh:path ex:knows ; sh:node ex:P ; sh:minCount 0 ; sh:maxCount 2 ] .""",
          IGNORE_RECURSION_WARNING),
+    # at the recursion limit, an earlier entity that is used as a value gets a value of its property with the reverse
+    # path, so only one with room for it under sh:maxCount is used (or a new entity is generated)
+    case("recursion-with-a-maximum-on-the-reverse-path", """ex:P a sh:NodeShape ;
+            sh:property [ sh:path ex:knows ; sh:node ex:P ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:inversePath ex:knows ] ; sh:minCount 1 ; sh:maxCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-links-with-two-ends", """ex:Corner a sh:NodeShape ;
+            sh:property [ sh:path [ sh:inversePath ex:end ] ; sh:class ex:Link ; sh:minCount 3 ] .
+            ex:TwoEnds a sh:NodeShape ; sh:property [ sh:path ex:end ; sh:class ex:Resource ; sh:minCount 2 ;
+                                                      sh:maxCount 2 ; sh:node ex:Corner ] .
+            ex:Mesh a sh:NodeShape ; sh:targetClass ex:Resource ;
+            sh:property [ sh:path [ sh:inversePath ex:end ] ; sh:class ex:Link ; sh:nodeKind sh:IRI ; sh:minCount 3 ;
+                          sh:node ex:TwoEnds ] ."""),
     case("required-self-recursive-shape", """ex:P a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
             sh:property [ sh:path ex:knows ; sh:node ex:P ; sh:minCount 1 ; sh:maxCount 2 ] .""",
          IGNORE_RECURSION_WARNING),
