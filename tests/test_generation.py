@@ -126,6 +126,55 @@ def test_property_shapes_with_the_same_path_written_differently_are_combined():
         assert len(values) == 1 and isinstance(values[0], URIRef), f"{entity} has the values {values}"
 
 
+def test_the_intermediate_nodes_of_a_sequence_path_are_values_of_the_property_with_its_start():
+    # an alarm on one of the servers that host an application: it is raised on one of the application's two servers,
+    # which stay its only servers
+    shapes = parse_turtle("""
+        ex:AppShape a sh:NodeShape ; sh:targetClass ex:App ;
+            sh:property [ sh:path [ sh:inversePath ex:hosts ] ; sh:class ex:Server ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ( [ sh:inversePath ex:hosts ] [ sh:inversePath ex:alarmOn ] ) ;
+                          sh:minCount 1 ; sh:maxCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    ex = "http://example.org/"
+    apps = set(graph.subjects(RDF.type, URIRef(ex + "App")))
+    assert len(apps) == 20
+    query = f"PREFIX ex: <{ex}> SELECT ?server ?alarm WHERE {{ ?server ex:hosts ?app . ?alarm ex:alarmOn ?server }}"
+    for app in apps:
+        servers = set(graph.subjects(URIRef(ex + "hosts"), app))
+        assert len(servers) == 2 and all((server, RDF.type, URIRef(ex + "Server")) in graph for server in servers)
+        rows = list(graph.query(query, initBindings={"app": app}))
+        assert len(rows) == 1 and rows[0].server in servers, f"{app} has the alarms {rows}"
+
+
+def test_a_rejected_value_leaves_no_link_between_existing_nodes():
+    # The value ex:x of ex:a is rejected (sh:not) and generated again. The intermediate node of ex:a/ex:b is a value
+    # of ex:a and the value is ex:z: both existed before, so the link between them is removed with the value.
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:in ( ex:x ex:y ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ( ex:a ex:b ) ; sh:in ( ex:z ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:not [ sh:property [ sh:path ex:a ; sh:hasValue ex:x ] ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    ex = "http://example.org/"
+    assert set(graph.objects(None, URIRef(ex + "a"))) == {URIRef(ex + "y")}
+    assert (URIRef(ex + "x"), URIRef(ex + "b"), URIRef(ex + "z")) not in graph
+
+
+def test_a_literal_is_never_the_intermediate_node_of_a_sequence_path():
+    # the values of ex:a are literals, which cannot be the subject of the ex:b triple of ex:a/ex:b
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:property [ sh:path ex:a ; sh:minCount 1 ] ;
+            sh:property [ sh:path ( ex:a ex:b ) ; sh:minCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    assert not any(isinstance(subject, Literal) for subject in graph.subjects())
+    query = "PREFIX ex: <http://example.org/> ASK { ?entity ex:a/ex:b ?value }"
+    for entity in set(graph.subjects(SH.description, None)):
+        assert graph.query(query, initBindings={"entity": entity}).askAnswer, f"{entity} has no value of ex:a/ex:b"
+
+
 @pytest.mark.filterwarnings("ignore:At the recursion limit")  # see the next test
 def test_at_the_recursion_limit_the_entity_that_a_value_belongs_to_counts_once():
     # Each R has exactly two links, and each link two ends (R entities), so the shapes use each other until the

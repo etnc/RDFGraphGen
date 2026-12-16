@@ -454,6 +454,27 @@ CASES = [
             sh:property [ sh:path [ sh:inversePath ( ex:a ex:b ) ] ; sh:minCount 1 ] .""",
          validator_bug("the inverse of the sequence path ex:a/ex:b is evaluated as ^ex:a/^ex:b instead of ^ex:b/^ex:a "
                        "(checked with SPARQL in test_generation.py)")),
+    # the intermediate nodes of a sequence path are values of the property whose path is the start of the sequence
+    # path, so they must conform to its shape too (e.g. an alarm on one of the servers that host an application)
+    case("sequence-path-through-the-values-of-another-property", """ex:AppShape a sh:NodeShape ; sh:targetClass ex:App ;
+            sh:property [ sh:path [ sh:inversePath ex:hosts ] ; sh:class ex:Server ; sh:nodeKind sh:IRI ; sh:minCount 2 ] ;
+            sh:property [ sh:path ( [ sh:inversePath ex:hosts ] [ sh:inversePath ex:alarmOn ] ) ; sh:class ex:Alarm ;
+                          sh:minCount 1 ] ."""),
+    case("forward-sequence-path-through-the-values-of-another-property", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:address ; sh:class ex:Address ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ( ex:address ex:postalCode ) ; sh:datatype xsd:integer ; sh:minCount 1 ] ."""),
+    # whatever the order of the property shapes; a property that needs no values gets one for the intermediate nodes
+    case("sequence-path-listed-before-the-properties-with-its-start", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ( ex:a ex:b ex:c ) ; sh:minCount 1 ] ;
+            sh:property [ sh:path ( ex:a ex:b ) ; sh:class ex:B ; sh:minCount 0 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:a ; sh:class ex:A ; sh:minCount 0 ; sh:maxCount 1 ] ."""),
+    # the last step of the sequence path is the path of another property: the alarms of an application, and an alarm
+    # on one of its servers
+    case("sequence-path-and-a-property-with-its-last-step", """ex:AppShape a sh:NodeShape ; sh:targetClass ex:App ;
+            sh:property [ sh:path [ sh:inversePath ex:alarmOn ] ; sh:class ex:Alarm ; sh:nodeKind sh:IRI ; sh:minCount 1 ] ;
+            sh:property [ sh:path [ sh:inversePath ex:hosts ] ; sh:class ex:Server ; sh:nodeKind sh:IRI ; sh:minCount 2 ] ;
+            sh:property [ sh:path ( [ sh:inversePath ex:hosts ] [ sh:inversePath ex:alarmOn ] ) ; sh:class ex:Alarm ;
+                          sh:nodeKind sh:IRI ; sh:minCount 1 ] ."""),
 
     # logical constraints
     case("or-of-datatypes", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:postalCode ; sh:minCount 1 ;

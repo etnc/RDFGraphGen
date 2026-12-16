@@ -69,10 +69,14 @@ def _ends_with_inverse_step(property_dictionary):
     return bool(steps) and steps[-1][1]
 
 
-def _add_value(result, node, path, property_dictionary, value, batchID):
+def _add_value(result, node, path, property_dictionary, value, batchID, prefixes=(), incoming=None):
     """
-    Add a value of a property to node, following the steps of its path: through fresh intermediate nodes for a
-    sequence path (node ex:a [ ex:b value ]), and in the other direction for an inverse step (value ex:p node).
+    Add a value of a property to node, following the steps of its path: in the other direction for an inverse step
+    (value ex:p node), and through intermediate nodes for a sequence path (node ex:a [ ex:b value ]). An intermediate
+    node is a value of the property of node whose path is the start of this path, if there is one (prefixes, see
+    _prefix_properties), since it is a value of that property as well: e.g. an alarm on one of the servers that host
+    an application, a value of ^ex:hosts/^ex:alarmOn, is raised on one of the values of ^ex:hosts. Otherwise it is a
+    fresh blank node. incoming: see _incoming (once linked, that entity is a value of such a property too).
     """
     global BNODE_COUNTER
     steps = property_dictionary.get("path_steps")
@@ -81,14 +85,27 @@ def _add_value(result, node, path, property_dictionary, value, batchID):
         return
     if steps[-1][1] and isinstance(value, Literal):
         return  # a literal cannot be the subject of a triple (the parser warns about such shapes)
-    current = node
-    for index, (predicate, inverse) in enumerate(steps):
+    start, current = 0, node
+    for length, _, prefix in prefixes:
+        # a literal only before an inverse step (a literal cannot be the subject of a triple)
+        candidates = {candidate for candidate in _values(result, node, prefix.get(SH.path), prefix)
+                      if steps[length][1] or not isinstance(candidate, Literal)}
+        if incoming is not None and _steps(prefix) == incoming[1]:
+            candidates = candidates | {incoming[0]}
+        if candidates:
+            start, current = length, random.choice(sorted(candidates, key=str))
+            break
+    for index in range(start, len(steps)):
+        predicate, inverse = steps[index]
         if index == len(steps) - 1:
             target = value
         else:
             target = _blank_node(batchID, BNODE_COUNTER)
             BNODE_COUNTER += 1
-        result.add((target, predicate, current) if inverse else (current, predicate, target))
+        triple = (target, predicate, current) if inverse else (current, predicate, target)
+        if start and triple not in result:
+            _LINKS.append(triple)  # it can link two nodes that both existed before (see _remove_nodes_since)
+        result.add(triple)
         current = target
 
 
@@ -106,6 +123,24 @@ def _values(result, node, path, property_dictionary):
 def _steps(property_dictionary):
     """The steps of a property's path, as (predicate, inverse) pairs (see path_steps): one for a predicate path."""
     return property_dictionary.get("path_steps") or [(property_dictionary.get(SH.path), False)]
+
+
+def _prefix_properties(properties):
+    """
+    For each property of a node with a sequence path: the other properties of the node whose path is the start of its
+    path (e.g. ^ex:hosts for ^ex:hosts/^ex:alarmOn), longest first, as (number of steps, key, property shape). The
+    intermediate nodes of its values are values of these properties (see _add_value).
+    """
+    if not any(len(prop.get("path_steps") or ()) > 1 for prop in properties.values()):
+        return {}
+    steps = {key: _steps(prop) for key, prop in properties.items()}
+    prefixes = {}
+    for key, path in steps.items():
+        found = [(len(other), other_key, properties[other_key]) for other_key, other in steps.items()
+                 if len(other) < len(path) and path[:len(other)] == other]
+        if found:
+            prefixes[key] = sorted(found, key=lambda entry: -entry[0])
+    return prefixes
 
 
 def _reverse_steps(property_dictionary):
@@ -417,14 +452,27 @@ def _allows_the_link_to_its_shape(shape_dictionary):
     return any(SH.description in ignored for ignored in parameter_values(shape_dictionary, SH.ignoredProperties))
 
 
-def _remove_nodes_since(result, batchID, counters):
-    """Remove the nodes created since the counters (COUNTER, BNODE_COUNTER) had these values, with their triples."""
-    counter, bnode_counter = counters
+# The triples of the current top-level entity that can link two nodes which both existed before (see _add_value):
+# removing the new nodes of a failed attempt does not remove such a triple, so it is removed with these
+_LINKS = []
+
+
+def _checkpoint():
+    """The state to go back to after a failed attempt (see _remove_nodes_since)."""
+    return COUNTER, BNODE_COUNTER, len(_LINKS)
+
+
+def _remove_nodes_since(result, batchID, checkpoint):
+    """Remove the nodes created since the checkpoint (see _checkpoint), with their triples, and the links since then."""
+    counter, bnode_counter, links = checkpoint
     nodes = [_entity_iri(result, batchID, n) for n in range(counter, COUNTER)]
     nodes += [_blank_node(batchID, n) for n in range(bnode_counter, BNODE_COUNTER)]
     for node in nodes:
         result.remove((node, None, None))
         result.remove((None, None, node))
+    for triple in _LINKS[links:]:
+        result.remove(triple)
+    del _LINKS[links:]
     if isinstance(result, GeneratedGraph):
         removed = set(nodes)
         result.entity_shapes = [(entity, shape) for entity, shape in result.entity_shapes if entity not in removed]
@@ -445,7 +493,7 @@ def _generate_checked(xone_lists, negated_shapes, generate, result, dictionary, 
     kept, with a warning. Shapes whose conformance the checker cannot tell are assumed not to break this.
     """
     for attempt in range(CHECKED_ATTEMPTS):
-        counters = (COUNTER, BNODE_COUNTER)
+        checkpoint = _checkpoint()
         value = generate()
         if value is None:
             return None  # postponed, or no value can be generated
@@ -454,7 +502,7 @@ def _generate_checked(xone_lists, negated_shapes, generate, result, dictionary, 
                 and all(conforms(result, value, negated, dictionary) is not True for negated in negated_shapes)):
             return value
         if attempt < CHECKED_ATTEMPTS - 1:
-            _remove_nodes_since(result, batchID, counters)
+            _remove_nodes_since(result, batchID, checkpoint)
     warnings.warn(f"No data was found for which exactly one shape of each sh:xone list holds and no shape of sh:not, "
                   f"after {CHECKED_ATTEMPTS} attempts.", stacklevel=2)
     return value
@@ -466,11 +514,11 @@ def _generate_value_until(generate, accept, result, batchID):
     are removed first); None if generate() gives none (e.g. the property is postponed) or none is accepted.
     """
     for _ in range(CHECKED_ATTEMPTS):
-        counters = (COUNTER, BNODE_COUNTER)
+        checkpoint = _checkpoint()
         value = generate()
         if value is None or accept(value):
             return value
-        _remove_nodes_since(result, batchID, counters)
+        _remove_nodes_since(result, batchID, checkpoint)
     return None
 
 
@@ -735,32 +783,46 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
         # already has that entity as a value once the two are linked, so it counts as one of its values (see _counts).
         incoming = incoming or _incoming(parent, shape_dictionary)
         unfinished = _UNFINISHED[node] = {"properties": properties, "incoming": incoming, "values": {}, "planned": set()}
-        for key, value in properties.items():
+        # A property whose path is the start of the sequence path of another property (e.g. ^ex:hosts of
+        # ^ex:hosts/^ex:alarmOn) is generated first: the intermediate nodes of the other's values are its values
+        prefixes = _prefix_properties(properties)
+        needed = {prefix_key for entries in prefixes.values() for _, prefix_key, _ in entries}
+        for key, value in (sorted(properties.items(), key=lambda item: len(prefixes.get(item[0], ()))) if prefixes
+                           else properties.items()):
             
             # the min count of the property that is generated (generate at least 1), without the values it gets when
             # this node is linked to the entity that it is a value of, and without the values that entities further
-            # down the path already gave it by using this node as their value at the recursion limit
+            # down the path already gave it by using this node as their value at the recursion limit (for a sequence
+            # path, also those reached through the values of the property whose path is its start: see _add_value)
             sh_min_count, sh_max_count = _counts(value, incoming)
             added = unfinished["values"].get(key, 0)
+            if key in prefixes:
+                added = max(added, len(_values(result, node, key, value)))
             sh_min_count, sh_max_count = max(sh_min_count - added, 0), max(sh_max_count - added, 0)
             
             # check if property has hasValue, and if it has add one tuple and go on with that property
             # sh:hasValue: each of its values must be one of the values (a property can have several)
             has_values = parameter_values(value, SH.hasValue)
             for has_value in has_values:
-                _add_value(result, node, key, value, has_value, batchID)
+                _add_value(result, node, key, value, has_value, batchID, prefixes.get(key, ()), incoming)
             sh_max_count -= len(has_values)
             
             # decrease sh_max_count because one value is generated. If the new value is lesser than sh_min_count, decrease sh_min_count to sh_max_count 
             if sh_max_count < sh_min_count:
                 sh_min_count = sh_max_count
             
+            # the intermediate nodes of a sequence path are values of the property whose path is its start (see
+            # above), so that property gets a value if it would have none, unless its sh:maxCount does not allow one
+            linked_back = incoming is not None and _steps(value) == incoming[1]
+            if (key in needed and sh_min_count < 1 and not (linked_back or added or has_values)
+                    and (SH.maxCount not in value or sh_max_count >= 1)):
+                sh_min_count, sh_max_count = 1, max(sh_max_count, 1)
+
             # Recursion: if the values are entities of a shape that already occurs RECURSION_LIMIT times on the path
             # from the top-level entity, generate only the required number of values, using earlier entities of that
             # shape where possible (e.g. a cycle P2 knows P1), so that generation ends
             value_shape_name = _value_shape(value, dictionary)
             earlier = _earlier_entities(ancestors, value_shape_name, node)
-            linked_back = incoming is not None and _steps(value) == incoming[1]
             if earlier is not None and linked_back:
                 # the entity that this node is a value of is already one of the values (see _counts)
                 earlier = [entity for entity in earlier if entity != incoming[0]]
@@ -793,7 +855,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                                       f"was found.",
                                       stacklevel=2)
                         break
-                    _add_value(result, node, key, value, generated_prop, batchID)
+                    _add_value(result, node, key, value, generated_prop, batchID, prefixes.get(key, ()), incoming)
                     count -= 1
 
             for i in range(0, count):
@@ -814,7 +876,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                                                              property_pair_constraint_components, sh_class, batchID,
                                                              ancestors=ancestors)
                 if generated_prop is not None:
-                    _add_value(result, node, key, value, generated_prop, batchID)
+                    _add_value(result, node, key, value, generated_prop, batchID, prefixes.get(key, ()), incoming)
                 elif len(property_pair_constraint_components) > postponed_before:
                     break  # postponed: all its values are generated later (postpone it once, not once per value)
 
@@ -835,7 +897,8 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                                                              ancestors=ancestors)
                     if generated_prop is None:
                         break
-                    _add_value(result, node, value.get(SH.path), value, generated_prop, batchID)
+                    _add_value(result, node, value.get(SH.path), value, generated_prop, batchID,
+                               prefixes.get(property_key(value), ()), incoming)
             forced = None
             if len(still_postponed) == len(postponed):  # no progress
                 waiting_for = {value.get(SH.path) for value in still_postponed}
@@ -953,7 +1016,9 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
     # Generate RDF samples for each independent node shape
     for key in independent_node_shapes:
         for i in range(0, number_of_samples):
-            # Call 'dictionary_to_rdf_graph' to generate RDF triples for the current shape
+            # Call 'dictionary_to_rdf_graph' to generate RDF triples for the current shape (a failed attempt never
+            # goes back further than the start of a top-level entity, see _remove_nodes_since)
+            _LINKS.clear()
             dictionary_to_rdf_graph(dictionary[key], key, result_graph, None, dictionary, [], None, batchID)
 
     return result_graph
