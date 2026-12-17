@@ -39,6 +39,11 @@ def test_shipped_shapes_with_closure(relative_path):
     assert_conforms(generate_and_validate(path=REPO_ROOT / relative_path, close=True))
 
 
+@pytest.mark.parametrize("relative_path", SHIPPED_SHAPES, ids=lambda p: Path(p).stem)
+def test_shipped_shapes_with_reuse(relative_path):
+    assert_conforms(generate_and_validate(path=REPO_ROOT / relative_path, reuse=0.5))
+
+
 # --- sh:datatype ----------------------------------------------------------------------------------------------------
 
 DATATYPES = [
@@ -615,6 +620,13 @@ def test_constraint(shapes):
 @pytest.mark.parametrize("shapes", CASES)
 def test_constraint_with_closure(shapes):
     assert_conforms(generate_and_validate(shapes, close=True))
+
+
+# With reuse, values are existing entities only where they conform (see test_reuse.py), so all cases conform with it
+# as well
+@pytest.mark.parametrize("shapes", CASES)
+def test_constraint_with_reuse(shapes):
+    assert_conforms(generate_and_validate(shapes, reuse=0.5))
 
 
 # --- The example from the paper (IJCKG 2025, Listing 1) -------------------------------------------------------------
