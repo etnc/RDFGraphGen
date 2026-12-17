@@ -5,7 +5,8 @@ Each batch is generated independently: its entities never reference entities of 
 seed, its content depends only on (seed, batch index). The batches are written to the output file in batch
 order, so the output is the same regardless of the number of processes. Optionally, each batch is validated
 right after it is generated (in its worker process), which is exact because the batches are disjoint, and
-keeps validation as scalable as generation.
+keeps validation as scalable as generation. The statistics of the graph's structure (see graph_statistics) are
+computed per batch in the same way, and added up.
 """
 import hashlib
 import multiprocessing as mp
@@ -18,6 +19,7 @@ from rdflib import Graph
 
 from rdf_graph_gen import __version__
 
+from rdf_graph_gen.graph_statistics import GraphStatistics, graph_statistics
 from rdf_graph_gen.rdf_graph_generator import DEFAULT_BASE_IRI, checked_base_iri, generate_batch
 from rdf_graph_gen.shacl_mapping_generator import generate_dictionary_from_shapes_graph
 
@@ -60,10 +62,14 @@ def _init_worker(shapes_graph, dictionary, seed, validate, collect_report, prove
 
 
 def _generate_batch(batch_index, size):
-    """Generate one batch; return its text in the output format and, if requested, its validation results."""
+    """
+    Generate one batch; return its text in the output format, its validation results (if requested) and the
+    statistics of its structure.
+    """
     state = _worker_state
     graph = generate_batch(state["shapes_graph"], state["dictionary"], size, batch_index, state["seed"],
                            state["provenance"], state["base_iri"])
+    statistics = graph_statistics(graph)
     validation = None
     if state["validate"]:
         from rdf_graph_gen.validation import validate_generated
@@ -72,7 +78,7 @@ def _generate_batch(batch_index, size):
         report_text = summary.report_graph.serialize(format="nt") if state["collect_report"] else None
         summary.report_graph = None  # keep what is sent back to the main process small
         validation = (summary, report_text)
-    return serialize_batch(graph, state["output_format"]), validation
+    return serialize_batch(graph, state["output_format"]), validation, statistics
 
 
 class MultiprocessGenerator:
@@ -91,6 +97,7 @@ class MultiprocessGenerator:
         base_iri: the IRIs of the generated entities start with it (default: http://example.org/ns#).
         output_format: "turtle" or "ntriples" (default: ntriples for an output file ending in .nt, else turtle).
         shapes_graph: optional, the shapes of shape_file already parsed (by default, they are parsed from it).
+        After generate(), statistics holds the statistics of the generated graph's structure (a GraphStatistics).
         """
         self.shape_file = shape_file
         self.output_file = output_file
@@ -110,6 +117,7 @@ class MultiprocessGenerator:
             shapes_graph = Graph(bind_namespaces="core").parse(self.shape_file)
         self.shape = shapes_graph
         self.dictionary = generate_dictionary_from_shapes_graph(self.shape)
+        self.statistics = None
 
     def batches(self):
         """(batch index, number of entities) for every batch."""
@@ -127,12 +135,15 @@ class MultiprocessGenerator:
             from rdf_graph_gen.validation import ValidationAccumulator
             accumulator = ValidationAccumulator(collect_report=self.collect_report)
 
+        statistics = GraphStatistics()
         with open(self.output_file, "w", encoding="utf-8") as output:
             output.write(self.header())
-            for text, validation in self._batch_results():
+            for text, validation, batch_statistics in self._batch_results():
                 output.write(text)
                 if accumulator is not None:
                     accumulator.add(*validation)
+                statistics.add(batch_statistics)
+        self.statistics = statistics
         return accumulator.summary() if accumulator is not None else None
 
     def header(self):

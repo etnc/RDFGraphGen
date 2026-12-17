@@ -146,6 +146,7 @@ def generate(args):
         print(f"rdfgen: cannot write {args.output_file}: {error.strerror}", file=sys.stderr)
         return EXIT_ERROR
     print(f"Generator ran with {generator.processes} process(es), finished in {datetime.now() - start}.")
+    print(generator.statistics.format())
 
     if summary is None:
         return EXIT_OK

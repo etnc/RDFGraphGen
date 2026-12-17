@@ -78,6 +78,14 @@ def test_generate_into_a_directory_that_does_not_exist(tmp_path, capsys):
     assert "cannot write" in capsys.readouterr().err
 
 
+def test_generation_prints_the_structure_of_the_graph(tmp_path, capsys):
+    shapes = write(tmp_path, "shapes.ttl", SHAPES)
+    assert main([shapes, str(tmp_path / "out.ttl"), "3", "-p", "1", "-s", "1"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "Graph structure: 6 triples, 3 nodes (entities and blank nodes), 0 links between them" in out
+    assert "Connected components: 3 (the largest has 1 node)" in out
+
+
 def test_version(capsys):
     with pytest.raises(SystemExit) as exit_info:
         main(["--version"])

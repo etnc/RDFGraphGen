@@ -42,6 +42,14 @@ The IRIs of the generated entities start with `http://example.org/ns#`; use `--b
 
 The output is written in Turtle, or in N-Triples with `--format ntriples` (the default for an output file ending in `.nt`).
 
+After generating, `rdfgen` prints the structure of the graph:
+- the number of triples;
+- the number of nodes, i.e. the generated entities and blank nodes, and of links between them, i.e. triples between two nodes;
+- the number of connected components and the size of the largest;
+- the average degree.
+
+Classes, shapes and constant values from the shapes (e.g. of `sh:in`) are not nodes, since many entities link to each of them. Each top-level entity is generated with its own nested entities, so the graph has at least one connected component per top-level entity.
+
 ## Checking Conformance
 
 RDFGraphGen can check whether a generated RDF graph conforms to the input SHACL shapes. This requires the optional validation dependencies:
