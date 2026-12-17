@@ -2,6 +2,22 @@
 
 All notable changes to RDFGraphGen are documented in this file.
 
+## [1.3.1] - 2026-12-16
+
+Bug fixes for complex property paths, recursive shapes and `sh:lessThan`. Graphs generated with the same seed change only for shapes that these fixes affect; the example outputs do not change.
+
+### Added
+
+- A warning when a sequence path lists a path operator as a step, e.g. `sh:path ( sh:inversePath ex:a )`, which is probably meant as `sh:path [ sh:inversePath ex:a ]`. SHACL reads such a step as a predicate, and the path is generated that way.
+
+### Fixed
+
+- Property shapes with the same sequence or inverse path were generated separately, since each property shape writes such a path as a blank node of its own. Each added its own values and broke the constraints of the other: with `sh:minCount 2` and `sh:maxCount 2` in one property shape on `[ sh:inversePath ex:p ]`, and `sh:nodeKind sh:IRI` in another, an entity got three values, two of them blank nodes. Paths are now compared by their steps, also in the shapes of `sh:and`, `sh:or`, `sh:xone` and `sh:node`, so that such property shapes are combined; paths that are written differently but have the same steps, such as `^(ex:a/ex:b)` and `^ex:b/^ex:a`, are the same path.
+- A value with properties of its own (an entity of `sh:node`, or a value with nested property shapes) got one value too many for its property with the reverse path: the entity that it belongs to is a value of that property once the two are linked, but was not counted. A link with `sh:minCount 2` and `sh:maxCount 2` on `ex:end`, generated as a value of `[ sh:inversePath ex:end ]`, had three ends. The entity now counts as one of the values, and a warning says when it breaks the `sh:maxCount` or `sh:nodeKind` of that property.
+- At the recursion limit, earlier entities were used as values regardless of their `sh:maxCount` on the reverse path, so links with exactly two ends could get four, six or more. An earlier entity is now used only if it has room for another value of that path. If none has, new entities are generated for up to three more levels, and then an earlier entity is used anyway, with a warning. Structures that have to close, such as resources with exactly two links and links with exactly two ends, still do not conform (see the known limitations in the README).
+- The intermediate nodes of a sequence path were always new blank nodes. When another property's path is the start of the sequence path, they are values of that property as well, so they broke its constraints: with `[ sh:inversePath ex:hosts ]` (`sh:class ex:Server`, `sh:nodeKind sh:IRI`, `sh:minCount 2`) and `( [ sh:inversePath ex:hosts ] [ sh:inversePath ex:alarmOn ] )`, an alarm was raised on a third, untyped blank node instead of one of the two servers. The intermediate nodes are now values of that property, which is generated first and gets a value if it would have none.
+- Along a chain of `sh:lessThan` between integers or dates, a lower bound was passed on unchanged: `ex:a >= 0`, `ex:a < ex:b` and `ex:b < ex:c` gave `ex:c > 0`, so `ex:c` could be `1`, which leaves no integer for `ex:b`. The bound now rises by one integer or day per step (`ex:b >= 1`, `ex:c >= 2`).
+
 ## [1.3.0] - 2026-11-19
 
 ### Added
