@@ -34,6 +34,11 @@ def test_shipped_shapes(relative_path):
     assert_conforms(generate_and_validate(path=REPO_ROOT / relative_path))
 
 
+@pytest.mark.parametrize("relative_path", SHIPPED_SHAPES, ids=lambda p: Path(p).stem)
+def test_shipped_shapes_with_closure(relative_path):
+    assert_conforms(generate_and_validate(path=REPO_ROOT / relative_path, close=True))
+
+
 # --- sh:datatype ----------------------------------------------------------------------------------------------------
 
 DATATYPES = [
@@ -603,6 +608,13 @@ CASES = [
 @pytest.mark.parametrize("shapes", CASES)
 def test_constraint(shapes):
     assert_conforms(generate_and_validate(shapes))
+
+
+# Closure (see test_closure.py) uses existing entities as values only where it can check that they conform, so all
+# cases conform with it as well
+@pytest.mark.parametrize("shapes", CASES)
+def test_constraint_with_closure(shapes):
+    assert_conforms(generate_and_validate(shapes, close=True))
 
 
 # --- The example from the paper (IJCKG 2025, Listing 1) -------------------------------------------------------------

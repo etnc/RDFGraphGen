@@ -72,6 +72,10 @@ def build_generate_parser():
                         help="do not link the generated entities to the shapes they were generated from "
                              "(sh:description); --validate still checks every entity against its shape, but "
                              "'rdfgen validate' can then only check the focus nodes of the target declarations")
+    parser.add_argument("--close", action="store_true",
+                        help="closure: a required value of a property (sh:minCount) is an existing entity of the "
+                             "same top-level entity where possible, instead of a new entity; this closes cycles, "
+                             "e.g. links between routers that form a full mesh")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -136,7 +140,7 @@ def generate(args):
                                       processes=args.processes, seed=args.seed, validate=args.validate,
                                       collect_report=bool(args.report), provenance=not args.no_provenance,
                                       base_iri=args.base_iri or DEFAULT_BASE_IRI, output_format=args.format,
-                                      shapes_graph=shapes_graph)
+                                      shapes_graph=shapes_graph, close=args.close)
     try:
         summary = generator.generate()
     except OSError as error:

@@ -14,9 +14,9 @@ __generate_rdf(input-shape.ttl, output-graph.ttl, scale-factor)__
 - input-shape.ttl is a Turtle file that contains SHACL shapes
 - output-graph.ttl is a Turtle file that will store the generated RDF entities
 - scale-factor determines the size of the generated RDF graph
-- optional: `batch_size`, `seed` (the same seed always produces the same graph), `processes`, `provenance`, `base_iri` and `output_format` (see the command line options below)
+- optional: `batch_size`, `seed` (the same seed always produces the same graph), `processes`, `provenance`, `base_iri`, `output_format` and `close` (see the command line options below)
 
-__generate_graph(shapes, scale-factor, seed=None)__ returns the generated RDF graph as an rdflib `Graph`, instead of writing it to a file (optional: `provenance` and `base_iri`).
+__generate_graph(shapes, scale-factor, seed=None)__ returns the generated RDF graph as an rdflib `Graph`, instead of writing it to a file (optional: `provenance`, `base_iri` and `close`).
 
 ## Installation
 
@@ -49,6 +49,15 @@ After generating, `rdfgen` prints the structure of the graph:
 - the average degree.
 
 Classes, shapes and constant values from the shapes (e.g. of `sh:in`) are not nodes, since many entities link to each of them. Each top-level entity is generated with its own nested entities, so the graph has at least one connected component per top-level entity.
+
+With `--close` (closure), a required value of a property (`sh:minCount`) is an existing entity of the same top-level entity where possible, instead of a new entity. This closes cycles. For example, take routers that must each be on at least three network links, where each link has two routers as its ends. Without closure, every link leads to a new router, so the routers form a tree. With closure, the links return to routers that already exist, and four of the routers form a full mesh. Closure avoids a second link between the same two routers.
+
+An existing entity is used only where closure can check that it fits:
+- it was generated with the shape and the class that the property requires (`sh:node`, `sh:class`);
+- the property's path is a single step, and its constraints are only `sh:node`, `sh:class`, `sh:nodeKind` and the counts;
+- the entity's own property with the reverse path accepts the link and has room for it (`sh:maxCount`), and its shape has no `sh:xone` or `sh:not`.
+
+Otherwise, a new entity is generated as usual.
 
 ## Checking Conformance
 
@@ -111,7 +120,7 @@ For some Schema.org properties of persons, books, movies and TV series (e.g. nam
 Known limitations:
 - The constraints are satisfied one value at a time, not solved together, so combinations that leave very few possible values can fail, e.g. a property with `sh:in ( 5 6 )` and `sh:lessThan` another property whose values can be smaller.
 - `sh:not` is satisfied by avoiding the values of `sh:in` and `sh:hasValue` in the negated shape, and otherwise by generating again until the negated shape does not hold. Data that must break a shape that the generated values usually satisfy (e.g. `sh:not [ sh:datatype xsd:string ]` for a property without a datatype) is not generated.
-- A shape that uses itself, directly or through other shapes, is generated up to three levels deep; deeper values reuse entities generated before, if they have room for another value of the reverse path (`sh:maxCount`). If none has, new entities are generated for up to three more levels, and then an entity is reused anyway, with a warning. So a structure that has to close, such as resources with exactly two links each and links with exactly two ends each, does not conform.
+- A shape that uses itself, directly or through other shapes, is generated up to three levels deep; deeper values reuse entities generated before, if they have room for another value of the reverse path (`sh:maxCount`). If none has, new entities are generated for up to three more levels, and then an entity is reused anyway, with a warning. So a structure that has to close, such as resources with exactly two links each and links with exactly two ends each, does not conform unless closure (`--close`) closes it.
 - `sh:flags` is not used for generation: the values match the pattern without flags, which is enough for the flags `i`, `m` and `s`.
 - pySHACL evaluates the inverse of a sequence path (`[ sh:inversePath ( ex:a ex:b ) ]`) incorrectly, so `--validate` can report violations of such paths that are not there.
 

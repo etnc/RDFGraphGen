@@ -55,10 +55,10 @@ _worker_state = {}
 
 
 def _init_worker(shapes_graph, dictionary, seed, validate, collect_report, provenance=True,
-                 base_iri=DEFAULT_BASE_IRI, output_format="turtle"):
+                 base_iri=DEFAULT_BASE_IRI, output_format="turtle", close=False):
     _worker_state.update(shapes_graph=shapes_graph, dictionary=dictionary, seed=seed, validate=validate,
                          collect_report=collect_report, provenance=provenance, base_iri=base_iri,
-                         output_format=output_format)
+                         output_format=output_format, close=close)
 
 
 def _generate_batch(batch_index, size):
@@ -68,7 +68,7 @@ def _generate_batch(batch_index, size):
     """
     state = _worker_state
     graph = generate_batch(state["shapes_graph"], state["dictionary"], size, batch_index, state["seed"],
-                           state["provenance"], state["base_iri"])
+                           state["provenance"], state["base_iri"], state["close"])
     statistics = graph_statistics(graph)
     validation = None
     if state["validate"]:
@@ -84,7 +84,7 @@ def _generate_batch(batch_index, size):
 class MultiprocessGenerator:
     def __init__(self, shape_file, output_file, graph_number, batch_size=1000, processes=None, seed=None,
                  validate=False, collect_report=False, provenance=True, base_iri=DEFAULT_BASE_IRI,
-                 output_format=None, shapes_graph=None):
+                 output_format=None, shapes_graph=None, close=False):
         """
         shape_file: file with the SHACL shapes; output_file: the generated graph is written to it.
         graph_number: the scale factor (entities per top-level node shape); batch_size: entities per batch.
@@ -97,6 +97,7 @@ class MultiprocessGenerator:
         base_iri: the IRIs of the generated entities start with it (default: http://example.org/ns#).
         output_format: "turtle" or "ntriples" (default: ntriples for an output file ending in .nt, else turtle).
         shapes_graph: optional, the shapes of shape_file already parsed (by default, they are parsed from it).
+        close: a required value is an existing entity of the same top-level entity where possible (closure).
         After generate(), statistics holds the statistics of the generated graph's structure (a GraphStatistics).
         """
         self.shape_file = shape_file
@@ -110,6 +111,7 @@ class MultiprocessGenerator:
         self.provenance = provenance
         self.base_iri = checked_base_iri(base_iri)
         self.output_format = output_format_of(output_file, output_format)
+        self.close = close
 
         # Parse the shapes in this process first, so that errors in the shapes are reported here.
         # bind_namespaces="core": the prefixes of the shapes file win over rdflib's defaults in summaries.
@@ -163,12 +165,14 @@ class MultiprocessGenerator:
             f"Base IRI: {self.base_iri}, links of entities to their shapes (sh:description): "
             f"{'yes' if self.provenance else 'no'}",
         ]
+        if self.close:  # (only then, so that the header of a graph generated without it stays the same)
+            lines.append("Closure (--close): required values are existing entities where possible")
         return "".join(f"# {' '.join(line.split())}\n" for line in lines) + "\n"
 
     def _batch_results(self):
         """The results of all batches, in batch order. Only a few batches are held in memory at any time."""
         init_args = (self.shape, self.dictionary, self.seed, self.validate, self.collect_report, self.provenance,
-                     self.base_iri, self.output_format)
+                     self.base_iri, self.output_format, self.close)
         number_of_batches = -(-self.graph_number // self.batch_size)
         processes = min(self.processes, number_of_batches)
 

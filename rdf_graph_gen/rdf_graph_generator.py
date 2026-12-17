@@ -332,28 +332,186 @@ def _has_room(entity, steps):
     return known < int(prop[SH.maxCount])
 
 
-def _earlier_value(earlier, property_dictionary, ancestors, value_shape):
+def _earlier_value(earlier, property_dictionary, ancestors, value_shape, avoid=None):
     """
     At the recursion limit: the earlier entity to use as the next value of a property, or None to generate a new
     entity. Using an earlier entity as a value also gives it a value of its property with the reverse path, so the
     nearest one that has room for that value is used (see _has_room), and the value is counted. If none has room, a
     new entity is generated, unless the shape already occurs REUSE_LIMIT times on the path: then the nearest one is
-    used anyway, with a warning.
+    used anyway, with a warning. avoid (with closure, see _repeats): entities that are not used before that point
+    either; a new entity is generated instead.
     """
     steps = _reverse_steps(property_dictionary)
-    chosen = next((entity for entity in earlier if _has_room(entity, steps)), None)
-    if chosen is None and earlier and sum(shape == value_shape for shape, _ in ancestors) >= REUSE_LIMIT:
+    at_limit = sum(shape == value_shape for shape, _ in ancestors) >= REUSE_LIMIT
+    chosen = next((entity for entity in earlier if _has_room(entity, steps)
+                   and (avoid is None or at_limit or not avoid(entity))), None)
+    if chosen is None and earlier and at_limit:
         chosen = earlier[0]
         path = "/".join(f"^{p.n3()}" if inverse else p.n3() for p, inverse in steps)
         warnings.warn(f"At the recursion limit, no earlier entity of {value_shape.n3()} has room for another value of "
                       f"{path} (sh:maxCount); one gets it anyway, so the generated data cannot conform.", stacklevel=2)
     if chosen is not None:
         earlier.remove(chosen)
-        found = _unfinished_property(chosen, steps)
-        if found is not None:
-            record, key, _ = found
-            record["values"][key] = record["values"].get(key, 0) + 1
+        _count_value(chosen, steps)
     return chosen
+
+
+def _count_value(entity, steps):
+    """Count a value that an unfinished entity gets for its property with these steps (see _UNFINISHED)."""
+    found = _unfinished_property(entity, steps)
+    if found is not None:
+        record, key, _ = found
+        record["values"][key] = record["values"].get(key, 0) + 1
+
+
+# Closure (close=True, --close): a required value of a property is an existing entity of the current top-level
+# entity's subgraph where possible, instead of a new entity. This closes cycles, e.g. links between routers that form
+# a full mesh, which nested generation alone never does.
+
+# The entities of the current top-level entity's subgraph (kept only with closure): for each, the names of the shapes
+# and the classes it was generated with, its properties, and whether its shape restricts it further (sh:xone, sh:not)
+# or is closed (sh:closed)
+_SUBGRAPH = {}
+
+# The constraints of a property shape that closure can check for an existing entity as its value (see _accepts). A
+# property shape with any other constraint (e.g. sh:in, sh:pattern, sh:qualifiedValueShape, nested property shapes)
+# always gets new entities.
+_CHECKABLE_KEYS = {SH.path, "path_steps", "values", "depends_on", SH.minCount, SH.maxCount, URIRef(SH['class']),
+                   SH.node, SH.nodeKind, RDF.type, SH.name, SH.description, SH.order, SH.group, SH.message,
+                   SH.severity}
+
+PROPERTY_PAIRS = (SH.equals, SH.disjoint, SH.lessThan, SH.lessThanOrEquals)
+
+
+def _checkable(property_dictionary):
+    """Whether closure can check all constraints of a property shape on its values (see _CHECKABLE_KEYS)."""
+    return all(key in _CHECKABLE_KEYS for key in property_dictionary) and not property_dictionary.get("depends_on")
+
+
+def _accepts(property_dictionary, value, classes, names):
+    """
+    Whether a node can be a value of a property shape that closure can check (see _checkable): an instance of all
+    classes of sh:class and an entity of all shapes of sh:node (classes and names: those it was generated with), of
+    the node kind of sh:nodeKind.
+    """
+    kind = property_dictionary.get(SH.nodeKind)
+    return (all(c in classes for c in parameter_values(property_dictionary, URIRef(SH['class'])))
+            and all(name in names for name in parameter_values(property_dictionary, SH.node))
+            and (kind is None or has_node_kind(value, {kind})))
+
+
+def _pending_links():
+    """
+    The links of the unfinished entities to the entities that they are values of: each is made once the entity is
+    generated (see _incoming), so it is not in the graph yet. Only links of one step, which closure uses.
+    """
+    links = []
+    for entity, record in _UNFINISHED.items():
+        incoming = record["incoming"]
+        if incoming is not None and len(incoming[1]) == 1:
+            (predicate, inverse), = incoming[1]
+            links.append((incoming[0], predicate, entity) if inverse else (entity, predicate, incoming[0]))
+    return links
+
+
+def _step_values(result, node, step, pending):
+    """The values of node through one step of a path, (predicate, inverse), including those of pending links."""
+    predicate, inverse = step
+    if inverse:
+        return set(result.subjects(predicate, node)) | {s for s, p, o in pending if p == predicate and o == node}
+    return set(result.objects(node, predicate)) | {o for s, p, o in pending if s == node and p == predicate}
+
+
+def _repeats(result, node, step, existing, candidate, pending):
+    """
+    Whether a candidate value of node's property with this step, together with one of its existing values, is
+    already a value of this property of another entity: e.g. a network link to a router that is already linked to the
+    other router through another network link. Closure avoids such candidates, since they repeat a pair of neighbours:
+    two routers linked three times satisfy "every router is on three links" as well as a full mesh does.
+    """
+    others = _step_values(result, candidate, (step[0], not step[1]), pending)
+    return any(_step_values(result, other, step, pending) & existing for other in others if other != node)
+
+
+def _can_take(result, entity, record, step, node, classes, names, pending):
+    """
+    Whether an existing entity can get node as a value of its property with this step: the reverse of the property
+    whose value the entity becomes. That property (if it has one) must accept node and have room for it (sh:maxCount).
+    classes and names: those that node is generated with.
+    """
+    if record["restricted"]:
+        return False
+    predicate, inverse = step
+    found = None
+    for prop in record["properties"].values():
+        steps = _steps(prop)
+        if steps[0] == step:
+            if len(steps) > 1:
+                return False  # the link would give values to a sequence path, which are not checked
+            found = prop
+        if not inverse and any(prop.get(pair) == predicate for pair in PROPERTY_PAIRS):
+            return False
+    if found is None:
+        return inverse or not record["closed"]  # a closed shape allows no other properties
+    if not (_checkable(found) and _accepts(found, node, classes, names)):
+        return False
+    # The values it has now count, with those of pending links. (Not those that an unfinished entity still plans to
+    # generate: with closure, it stops generating values once others have given it enough, see dictionary_to_rdf_graph.
+    # So its last value can be an entity that links back to it, which closes a cycle.)
+    return found.get(SH.maxCount) is None or len(_step_values(result, entity, step, pending)) < int(found[SH.maxCount])
+
+
+def _closure_candidates(result, node, property_dictionary, properties, classes, names):
+    """
+    With closure: the existing entities of the current top-level entity's subgraph that can be the next value of a
+    property of node (see _can_take), without those that repeat a pair of neighbours (see _repeats); None if closure
+    cannot check the property (only properties of one step whose values are entities of sh:node or sh:class, see
+    _checkable). properties, classes, names: those of node.
+    """
+    steps = _steps(property_dictionary)
+    if (len(steps) != 1 or not _checkable(property_dictionary)
+            or not (parameter_values(property_dictionary, SH.node)
+                    or parameter_values(property_dictionary, URIRef(SH['class'])))):
+        return None
+    step = steps[0]
+    predicate, inverse = step
+    for other in properties.values():
+        if other is not property_dictionary and _steps(other)[0] == step:
+            return None  # a sequence path through the values: they would get its values, which are not checked
+        if not inverse and any(other.get(pair) == predicate for pair in PROPERTY_PAIRS):
+            return None
+    pending = _pending_links()
+    existing = _step_values(result, node, step, pending)
+    reverse = (predicate, not inverse)
+    return [entity for entity, record in _SUBGRAPH.items()
+            if entity != node and entity not in existing
+            and _accepts(property_dictionary, entity, record["classes"], record["names"])
+            and _can_take(result, entity, record, reverse, node, classes, names, pending)
+            and not _repeats(result, node, step, existing, entity, pending)]
+
+
+def _closure_value(result, node, property_dictionary, properties, classes, names):
+    """
+    With closure: an existing entity to use as the next value of a property of node (chosen at random from
+    _closure_candidates), or None to generate a new entity. The value it gets for its property with the reverse path
+    is counted (see _UNFINISHED).
+    """
+    candidates = _closure_candidates(result, node, property_dictionary, properties, classes, names)
+    if not candidates:
+        return None
+    chosen = random.choice(candidates)
+    _count_value(chosen, _reverse_steps(property_dictionary))
+    return chosen
+
+
+def _repeat_check(result, node, property_dictionary):
+    """With closure, at the recursion limit: _repeats for the earlier entities (see _earlier_value), or None."""
+    steps = _steps(property_dictionary)
+    if len(steps) != 1:
+        return None
+    pending = _pending_links()
+    existing = _step_values(result, node, steps[0], pending)
+    return lambda entity: _repeats(result, node, steps[0], existing, entity, pending)
 
 
 # The IRIs of generated entities start with this base IRI, unless another one is given (--base-iri)
@@ -422,11 +580,13 @@ class GeneratedGraph(Graph):
     closed shape, see _link_to_shape); validation of the generated graph uses entity_shapes, so that every entity is
     validated against its shape.
     """
-    def __init__(self, *args, provenance=True, base_iri=DEFAULT_BASE_IRI, **kwargs):
+    def __init__(self, *args, provenance=True, base_iri=DEFAULT_BASE_IRI, close=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.entity_shapes = []
         # provenance=False: no entity is linked to its shape in the data (the record is still kept)
         self.provenance = provenance
+        # close=True: required values are existing entities where possible (see _closure_value)
+        self.close = close
         # the IRIs of the generated entities start with this
         self.base_iri = checked_base_iri(base_iri)
         # IRIs generated from the constraints of their nodes (sh:pattern), by the number of the entity
@@ -476,6 +636,8 @@ def _remove_nodes_since(result, batchID, checkpoint):
     if isinstance(result, GeneratedGraph):
         removed = set(nodes)
         result.entity_shapes = [(entity, shape) for entity, shape in result.entity_shapes if entity not in removed]
+    for node in nodes:
+        _SUBGRAPH.pop(node, None)
 
 
 # sh:xone and sh:not: the number of attempts to generate data for which exactly one choice of each sh:xone list holds,
@@ -776,6 +938,14 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             _link_to_shape(result, entity, name, linked)
         return typed(entity)
 
+    # With closure, the entities of the subgraph can be the values of other entities' properties (see _closure_value)
+    names = ([shape_name] if shape_name else []) + class_shapes
+    closing = getattr(result, "close", False)
+    if closing and (names or classes) and not sh_in:
+        _SUBGRAPH[node] = {"names": names, "classes": classes, "properties": properties or {},
+                           "restricted": bool(xone_lists or negated_shapes),
+                           "closed": Literal(True) in parameter_values(shape_dictionary, SH.closed)}
+
     # for each nested property generate a rdf graph recursively
     if properties:
         # incoming: the entity that this node becomes a value of, with the steps of the path back to it (an entity of
@@ -830,7 +1000,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             count = max(count, _number_of_equal_values(value, result, node))
 
             # the number of values that the property will have, for _has_room (values given to it later count too)
-            unfinished["values"][key] = linked_back + added + len(has_values) + max(count, 0)
+            unfinished["values"][key] = planned = linked_back + added + len(has_values) + max(count, 0)
             unfinished["planned"].add(key)
 
             # Qualified cardinality constraints (sh:qualifiedValueShape): first the values that count for them (from
@@ -859,8 +1029,23 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                     count -= 1
 
             for i in range(0, count):
+                if closing:
+                    # with closure, entities further down the path can use this node as a value (see _closure_value),
+                    # which gives it a value of this property as well: such values count among its values
+                    given = unfinished["values"][key] - planned
+                    if i + given >= count:
+                        unfinished["values"][key] = planned - count + i + given
+                        break
                 postponed_before = len(property_pair_constraint_components)
-                reused = _earlier_value(earlier, value, ancestors, value_shape_name) if earlier is not None else None
+                reused = None
+                if closing and i + given < sh_min_count:  # a required value
+                    reused = _closure_value(result, node, value, properties, classes, names)
+                if reused is None and earlier is not None:
+                    if closing:  # closure can have used an earlier entity already
+                        existing = _values(result, node, key, value)
+                        earlier = [entity for entity in earlier if entity not in existing]
+                    reused = _earlier_value(earlier, value, ancestors, value_shape_name,
+                                            _repeat_check(result, node, value) if closing else None)
                 if reused is not None:
                     generated_prop = reused
                 elif any(entry["max"] is not None for entry in qualified):
@@ -998,12 +1183,12 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
 
 
 def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samples, batchID, provenance=True,
-                                        base_iri=DEFAULT_BASE_IRI):
+                                        base_iri=DEFAULT_BASE_IRI, close=False):
     global COUNTER, BNODE_COUNTER
     COUNTER, BNODE_COUNTER = 100, 0  # identifiers are unique per batch (batchID) and independent of the process
     _UNFINISHED.clear()  # left over only if an earlier generation failed
 
-    result_graph = GeneratedGraph(provenance=provenance, base_iri=base_iri)
+    result_graph = GeneratedGraph(provenance=provenance, base_iri=base_iri, close=close)
     result_graph.bind("schemaorg", SCH)
     # The prefixes of the shapes (e.g. ex: and schema:) are used in the output too, instead of rdflib's own ones
     # (e.g. ns1:, or schema: for https://schema.org/); Turtle output declares only the prefixes it uses
@@ -1017,8 +1202,10 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
     for key in independent_node_shapes:
         for i in range(0, number_of_samples):
             # Call 'dictionary_to_rdf_graph' to generate RDF triples for the current shape (a failed attempt never
-            # goes back further than the start of a top-level entity, see _remove_nodes_since)
+            # goes back further than the start of a top-level entity, see _remove_nodes_since); closure uses only
+            # the entities of the current top-level entity
             _LINKS.clear()
+            _SUBGRAPH.clear()
             dictionary_to_rdf_graph(dictionary[key], key, result_graph, None, dictionary, [], None, batchID)
 
     return result_graph
@@ -1061,21 +1248,22 @@ def generate_rdf_graphs_from_shacl_constraints(shape_file, number):
 
 
 def generate_batch(shapes_graph, dictionary, number, batch_index, seed=None, provenance=True,
-                   base_iri=DEFAULT_BASE_IRI):
+                   base_iri=DEFAULT_BASE_IRI, close=False):
     """
     Generate one batch: `number` entities per top-level node shape, with identifiers that are unique to the
     batch. With a seed, the batch depends only on (seed, batch_index), not on the process that generates it.
     provenance=False: the entities are not linked to their shapes (sh:description) in the data.
     base_iri: the IRIs of the generated entities start with it.
+    close=True: a required value is an existing entity of the same top-level entity where possible (closure).
     """
     if seed is not None:
         # The generator (and exrex) use the global random module; seeding with a string is stable across runs
         random.seed(f"{seed}/{batch_index}")
     return generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number, f'B{batch_index}', provenance,
-                                               base_iri)
+                                               base_iri, close)
 
 
-def generate_graph(shapes, scale_factor, seed=None, provenance=True, base_iri=DEFAULT_BASE_IRI):
+def generate_graph(shapes, scale_factor, seed=None, provenance=True, base_iri=DEFAULT_BASE_IRI, close=False):
     """
     Generate a synthetic RDF graph in memory and return it as an rdflib Graph.
 
@@ -1087,22 +1275,26 @@ def generate_graph(shapes, scale_factor, seed=None, provenance=True, base_iri=DE
           validation of the graph can check each entity against its shape (see rdf_graph_gen.validation). With
           provenance=False, the data has no such links; validate_generated still uses them for the returned graph.
     base_iri: the IRIs of the generated entities start with it (default: http://example.org/ns#).
+    close: a required value is an existing entity of the same top-level entity where possible, instead of a new one
+          (closure, see 'rdfgen --help').
     """
     # bind_namespaces="core": the prefixes of the shapes file win over rdflib's defaults (also in the generated graph)
     shapes_graph = shapes if isinstance(shapes, Graph) else Graph(bind_namespaces="core").parse(shapes)
     dictionary = generate_dictionary_from_shapes_graph(shapes_graph)
-    return generate_batch(shapes_graph, dictionary, scale_factor, 1, seed, provenance, base_iri)
+    return generate_batch(shapes_graph, dictionary, scale_factor, 1, seed, provenance, base_iri, close)
 
 
 def generate_rdf(shape_file, output_file, number, batch_size=1000, seed=None, processes=1, provenance=True,
-                 base_iri=DEFAULT_BASE_IRI, output_format=None):
+                 base_iri=DEFAULT_BASE_IRI, output_format=None, close=False):
     """
     Generate a synthetic RDF graph and write it to output_file, in batches of batch_size entities. output_format:
     "turtle" or "ntriples" (default: ntriples for an output file ending in .nt, else turtle).
     With processes > 1, the batches are generated in parallel. The same seed always produces the same file,
     regardless of the number of processes. provenance=False: the entities are not linked to their shapes
-    (sh:description) in the output. base_iri: the IRIs of the generated entities start with it.
+    (sh:description) in the output. base_iri: the IRIs of the generated entities start with it. close=True: a
+    required value is an existing entity of the same top-level entity where possible (closure).
     """
     from rdf_graph_gen.multiprocess_generate import MultiprocessGenerator
     MultiprocessGenerator(shape_file, output_file, number, batch_size, processes=processes, seed=seed,
-                          provenance=provenance, base_iri=base_iri, output_format=output_format).generate()
+                          provenance=provenance, base_iri=base_iri, output_format=output_format,
+                          close=close).generate()

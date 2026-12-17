@@ -32,14 +32,14 @@ def load_shapes(ttl=None, path=None):
     return Graph(bind_namespaces="core").parse(path) if path is not None else parse_turtle(ttl)
 
 
-def generate(shapes_graph, scale=30, seed=SEED):
-    """Generate `scale` entities per top-level node shape, in memory."""
-    return generate_graph(shapes_graph, scale, seed=seed)
+def generate(shapes_graph, scale=30, seed=SEED, close=False):
+    """Generate `scale` entities per top-level node shape, in memory (close: with closure)."""
+    return generate_graph(shapes_graph, scale, seed=seed, close=close)
 
 
-def generate_and_validate(ttl=None, path=None, scale=30):
+def generate_and_validate(ttl=None, path=None, scale=30, close=False):
     shapes_graph = load_shapes(ttl, path)
-    return validate_generated(shapes_graph, generate(shapes_graph, scale))
+    return validate_generated(shapes_graph, generate(shapes_graph, scale, close=close))
 
 
 def assert_conforms(summary):
