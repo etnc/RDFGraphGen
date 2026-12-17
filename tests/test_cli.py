@@ -169,7 +169,7 @@ def test_generate_with_a_base_iri(tmp_path):
     assert main([shapes, str(output), "5", "--seed", "1", "--processes", "1", "--base-iri",
                  "https://data.example.com/"]) == EXIT_OK
     entities = set(Graph().parse(output).subjects(SH.description, None))
-    assert len(entities) == 5 and all(str(e).startswith("https://data.example.com/Node") for e in entities)
+    assert sorted(map(str, entities)) == [f"https://data.example.com/Value_{index}" for index in range(1, 6)]
 
 
 def test_generate_with_an_invalid_base_iri(tmp_path, capsys):

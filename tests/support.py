@@ -1,8 +1,9 @@
 """Shared helpers for the test suite: generate data from shapes and check its conformance."""
+import re
 from pathlib import Path
 
 import pytest
-from rdflib import Graph
+from rdflib import Graph, URIRef
 
 from rdf_graph_gen.rdf_graph_generator import generate_graph
 from rdf_graph_gen.validation import validate_generated
@@ -63,3 +64,28 @@ def validator_bug(description):
     the generated data is checked independently elsewhere. Strict: the test reports XPASS once pySHACL is fixed.
     """
     return pytest.mark.xfail(strict=True, raises=AssertionError, reason=f"pySHACL bug: {description}")
+
+
+# The start of the IRIs of generated entities (the default base IRI), and a name in them: no "_" before a digit
+NS = "http://example.org/ns#"
+NAME = r"(?:(?!_[0-9])\w)+"
+
+
+def _local_names(graph, pattern):
+    return {str(node)[len(NS):] for node in set(graph.subjects()) | set(graph.objects())
+            if isinstance(node, URIRef) and str(node).startswith(NS) and re.fullmatch(pattern, str(node)[len(NS):])}
+
+
+def named(graph):
+    """The local names of the entities with IRIs made of a name and an index (e.g. Person_17)."""
+    return _local_names(graph, rf"(?!NodeB[0-9]+_){NAME}_[0-9]+")
+
+
+def nested(graph):
+    """The local names of the entities named after another one (e.g. Conference_1_Ticket_2)."""
+    return _local_names(graph, rf"{NAME}_[0-9]+_{NAME}_[0-9]+")
+
+
+def numbered(graph):
+    """The local names of the entities with numbered IRIs (e.g. NodeB1_100)."""
+    return _local_names(graph, r"NodeB[0-9]+_[0-9]+")

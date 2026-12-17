@@ -504,13 +504,14 @@ def _closure_value(result, node, property_dictionary, properties, classes, names
     return chosen
 
 
+# Names: the entities of the top-level shapes have IRIs made of a name for the shape and an index (e.g.
+# http://example.org/ns#Person_17, see entity_names), so that every batch knows the IRIs of the entities of all batches.
+# The other entities with IRIs are named after the entity of a top-level shape that they are generated for (e.g.
+# Conference_1_Ticket_2, see _NESTED_NAMES).
 # Reuse (reuse=P): a value of a property can be an existing entity of the value shape from anywhere in the graph, also
-# from another batch. For that, every batch must know the IRIs of those entities: the entities of top-level shapes, and
-# the populations of the shapes that the properties use (a population is generated like the entities of a top-level
-# shape: scale factor entities, split over the batches in the same way) have IRIs made of a name for the shape and an
-# index (e.g. http://example.org/ns#Person_17, see entity_names). The other entities with IRIs are named after the
-# entity of a top-level shape or a population that they are generated for (e.g. Conference_1_Ticket_2, see
-# _NESTED_NAMES).
+# from another batch: an entity of a top-level shape, or of a population of a shape that the properties use (a
+# population is generated like the entities of a top-level shape: scale factor entities, split over the batches in the
+# same way, with IRIs like theirs).
 
 def _local_name(shape):
     return re.split(r"[#/:]", str(shape))[-1] if isinstance(shape, URIRef) else ""
@@ -651,11 +652,11 @@ def _property_shapes(value, seen=None):
             yield from _property_shapes(item, seen)
 
 
-class ReusePlan:
+class NamingPlan:
     """
-    For reuse: the populations (the shapes that are not top-level, whose entities can be values of a property), the
-    names of all shapes (see entity_names), and the top-level shapes and populations whose entities have IRIs made of
-    their name and an index (named).
+    The names of all shapes (see entity_names), the top-level shapes and populations whose entities have IRIs made of
+    their name and an index (named), and, for reuse, the populations (the shapes that are not top-level, whose entities
+    can be values of a property).
     """
     def __init__(self, dictionary, top_level):
         self.top_level = sorted(top_level, key=str)
@@ -674,29 +675,30 @@ class ReusePlan:
         return URIRef(f"{base_iri}{self.root(shape, index)}") if shape in self.named else None
 
 
-# The shapes dictionary of the last reuse plan, and the plan (the dictionary is the same one for a whole run; it is
+# The shapes dictionary of the last naming plan, and the plan (the dictionary is the same one for a whole run; it is
 # kept, not its id, which a new dictionary can get once it is gone)
-_REUSE_PLAN = [None, None]
+_NAMING_PLAN = [None, None]
 
 
-def _reuse_plan(dictionary, top_level):
-    if _REUSE_PLAN[0] is not dictionary:
-        _REUSE_PLAN[:] = [dictionary, ReusePlan(dictionary, top_level)]
-    return _REUSE_PLAN[1]
+def _naming_plan(dictionary, top_level):
+    if _NAMING_PLAN[0] is not dictionary:
+        _NAMING_PLAN[:] = [dictionary, NamingPlan(dictionary, top_level)]
+    return _NAMING_PLAN[1]
 
 
-# With reuse, a new entity with an IRI that is not an entity of a top-level shape or a population (and whose IRI has
-# no pattern) is named after the one that is being generated (root, e.g. Conference_1, also if that one's own IRI
-# has a pattern), its own name (that of its shape, see entity_names) and a number for that name within the root:
+# A new entity with an IRI that is not an entity of a top-level shape or a population (and whose IRI has no pattern)
+# is named after the one that is being generated (root, e.g. Conference_1, also if that one's own IRI has a pattern),
+# its own name (that of its shape, see entity_names) and a number for that name within the root:
 # Conference_1_Ticket_2. The numbers go back with the nodes of a failed attempt (see _checkpoint), so they have no
-# gaps; nothing keeps the removed nodes, so their IRIs can be used again. Without reuse, names is None.
+# gaps; nothing keeps the removed nodes, so their IRIs can be used again. Outside a generation run (see
+# generate_rdf_graphs_from_dictionary), names is None, and such entities are numbered (see _entity_iri).
 _NESTED_NAMES = {"names": None, "root": None, "numbers": {}}
 
 
 def _nested_name(shape_name, class_shapes, shape_dictionary):
     """
-    With reuse, the name of a new entity (see _NESTED_NAMES): that of its shape, or of a shape of its class, or else
-    the local name of its class, or Entity; None without reuse.
+    The name of a new entity (see _NESTED_NAMES): that of its shape, or of a shape of its class, or else the local
+    name of its class, or Entity; None outside a generation run.
     """
     names = _NESTED_NAMES["names"]
     if names is None:
@@ -762,7 +764,7 @@ def _iri_form(shape_dictionary, iri_form=None):
 def _new_entity_iri(result, batchID, form=None, name=None):
     """
     A new IRI for an entity: numbered (e.g. http://example.org/ns#NodeB1_100), or, if its IRI must have a certain
-    form (see _iri_form), generated from it (and remembered under its number, see _entity_iri). With reuse (name, see
+    form (see _iri_form), generated from it (and remembered under its number, see _entity_iri). With a name (see
     _nested_name), it is named instead of numbered (see _NESTED_NAMES).
     """
     global COUNTER
@@ -786,7 +788,7 @@ def _new_entity_iri(result, batchID, form=None, name=None):
 
 
 def _named_entity_iri(result, iri):
-    """A new entity with a given IRI (see ReusePlan), remembered under its number (see _entity_iri)."""
+    """A new entity with a given IRI (see NamingPlan), remembered under its number (see _entity_iri)."""
     global COUNTER
     number = COUNTER
     COUNTER += 1
@@ -1038,7 +1040,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
 
     # Entities of a named shape are IRIs, and other nodes (e.g. values with nested properties) blank nodes, unless
     # the node kind requires the other kind, or the IRI must have a certain form
-    if iri is not None:  # an entity of a top-level shape or a population, with reuse (see ReusePlan)
+    if iri is not None:  # an entity of a top-level shape or a population (see NamingPlan)
         node = _named_entity_iri(result, iri)
     elif (shape_name or kinds & {SH.IRI, SH.IRIOrLiteral} or form is not None) and not blank:
         node = _new_entity_iri(result, batchID, form, _nested_name(shape_name, class_shapes, shape_dictionary))
@@ -1431,12 +1433,12 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
     # Find independent node shapes in the provided shapes_graph (in a fixed order, for reproducibility)
     independent_node_shapes = sorted(find_independent_node_shapes(shapes_graph), key=str)
 
-    # With reuse, the entities of the top-level shapes and of the populations get IRIs made of a name and an index
-    # (first_index + 1, ...: the indices of this batch), see ReusePlan, and the other entities with IRIs are named
+    # The entities of the top-level shapes (and, with reuse, of the populations) get IRIs made of a name and an index
+    # (first_index + 1, ...: the indices of this batch), see NamingPlan, and the other entities with IRIs are named
     # after them (see _NESTED_NAMES)
-    plan = _reuse_plan(dictionary, independent_node_shapes) if reuse else None
-    root_shapes = independent_node_shapes + (plan.populations if plan else [])
-    _NESTED_NAMES.update(names=plan.names if plan else None, root=None, numbers={})
+    plan = _naming_plan(dictionary, independent_node_shapes)
+    root_shapes = independent_node_shapes + (plan.populations if reuse else [])
+    _NESTED_NAMES.update(names=plan.names, root=None, numbers={})
 
     # Generate RDF samples for each independent node shape (and population)
     try:
@@ -1448,8 +1450,8 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
                 _LINKS.clear()
                 _SUBGRAPH.clear()
                 index = first_index + i + 1
-                _NESTED_NAMES.update(root=plan.root(key, index) if plan else None, numbers={})
-                iri = plan.iri(key, index, base_iri) if plan else None
+                _NESTED_NAMES.update(root=plan.root(key, index), numbers={})
+                iri = plan.iri(key, index, base_iri)
                 dictionary_to_rdf_graph(dictionary[key], key, result_graph, None, dictionary, [], None, batchID,
                                         iri=iri)
     finally:
@@ -1526,13 +1528,14 @@ def generate_graph(shapes, scale_factor, seed=None, provenance=True, base_iri=DE
     provenance: link each entity to the shape it was generated from (entity sh:description shape), so that a
           validation of the graph can check each entity against its shape (see rdf_graph_gen.validation). With
           provenance=False, the data has no such links; validate_generated still uses them for the returned graph.
-    base_iri: the IRIs of the generated entities start with it (default: http://example.org/ns#).
+    base_iri: the IRIs of the generated entities start with it (default: http://example.org/ns#). The entities of
+          the top-level shapes have IRIs made of a name for the shape and an index, e.g.
+          http://example.org/ns#Person_17, and the other entities with IRIs are named after the one they are
+          generated for, e.g. http://example.org/ns#Conference_1_Ticket_2 (IRIs with sh:pattern keep their form).
     close: a required value is an existing entity of the same top-level entity where possible, instead of a new one
           (closure, see 'rdfgen --help').
-    reuse: if more than 0, the entities of the top-level shapes, and of the shapes that the properties use as their
-          values (a population of scale_factor entities each), get IRIs made of a name for the shape and an index,
-          e.g. http://example.org/ns#Person_17, and the other entities with IRIs are named after the one they are
-          generated for, e.g. http://example.org/ns#Conference_1_Ticket_2 (IRIs with sh:pattern keep their form).
+    reuse: if more than 0, the shapes that the properties use as their values also get a population of scale_factor
+          entities each, named like those of the top-level shapes.
     """
     # bind_namespaces="core": the prefixes of the shapes file win over rdflib's defaults (also in the generated graph)
     shapes_graph = shapes if isinstance(shapes, Graph) else Graph(bind_namespaces="core").parse(shapes)
