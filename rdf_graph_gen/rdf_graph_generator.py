@@ -464,6 +464,23 @@ def _can_take(result, entity, record, step, node, classes, names, pending):
     return found.get(SH.maxCount) is None or len(_step_values(result, entity, step, pending)) < int(found[SH.maxCount])
 
 
+def _other_properties_allow_links(property_dictionary, properties):
+    """
+    Whether a property of one step can have existing entities as values, as far as the other properties of the entity
+    are concerned (properties: all of them): none has a sequence path through the values (whose values the existing
+    entities would need), and, for a property that is not inverse, none compares its values with those of the
+    predicate (sh:equals, sh:disjoint, sh:lessThan, sh:lessThanOrEquals).
+    """
+    step = _steps(property_dictionary)[0]
+    predicate, inverse = step
+    for other in properties.values():
+        if other is not property_dictionary and _steps(other)[0] == step:
+            return False
+        if not inverse and any(other.get(pair) == predicate for pair in PROPERTY_PAIRS):
+            return False
+    return True
+
+
 def _closure_candidates(result, node, property_dictionary, properties, classes, names):
     """
     With closure: the existing entities of the current top-level entity's subgraph that can be the next value of a
@@ -476,13 +493,10 @@ def _closure_candidates(result, node, property_dictionary, properties, classes, 
             or not (parameter_values(property_dictionary, SH.node)
                     or parameter_values(property_dictionary, URIRef(SH['class'])))):
         return None
+    if not _other_properties_allow_links(property_dictionary, properties):
+        return None
     step = steps[0]
     predicate, inverse = step
-    for other in properties.values():
-        if other is not property_dictionary and _steps(other)[0] == step:
-            return None  # a sequence path through the values: they would get its values, which are not checked
-        if not inverse and any(other.get(pair) == predicate for pair in PROPERTY_PAIRS):
-            return None
     pending = _pending_links()
     existing = _step_values(result, node, step, pending)
     reverse = (predicate, not inverse)
@@ -759,7 +773,9 @@ class NamingPlan:
     can be values of a property).
     """
     def __init__(self, dictionary, top_level):
+        self.dictionary = dictionary
         self.top_level = sorted(top_level, key=str)
+        self._link_shapes, self._reverse_properties = {}, {}
         value_shapes = {_reuse_value_shape(prop, dictionary, top_level) for prop in _property_shapes(dictionary)}
         self.populations = sorted((value_shapes - {None}) - set(top_level), key=str)
         self.names = entity_names(set(dictionary) | set(top_level), dictionary)
@@ -769,6 +785,25 @@ class NamingPlan:
     def iri(self, shape, index, base_iri):
         """The IRI of the entity of a shape with this index (from 1), or None if it is not named (see named)."""
         return URIRef(f"{base_iri}{self.names[shape]}_{index}") if shape in self.named else None
+
+    def link_shape(self, property_dictionary):
+        """
+        The shape whose entities (with the indices 1 to the scale factor) can be the values of a property with reuse
+        (see _reuse_value_shape), or None. It depends only on the parts of the property in the key.
+        """
+        key = (tuple(_steps(property_dictionary)), _checkable(property_dictionary),
+               tuple(parameter_values(property_dictionary, SH.node)),
+               tuple(parameter_values(property_dictionary, URIRef(SH['class']))), property_dictionary.get(SH.nodeKind))
+        if key not in self._link_shapes:
+            self._link_shapes[key] = _reuse_value_shape(property_dictionary, self.dictionary, self.top_level)
+        return self._link_shapes[key]
+
+    def reverse_property(self, shape, step):
+        """The property with this step of the entities of a shape (combined, see _effective_shape), or None."""
+        if (shape, step) not in self._reverse_properties:
+            properties = (_effective_shape(shape, self.dictionary).get("properties") or {}).values()
+            self._reverse_properties[shape, step] = next((prop for prop in properties if _steps(prop) == [step]), None)
+        return self._reverse_properties[shape, step]
 
 
 # The shapes dictionary of the last naming plan, and the plan (the dictionary is the same one for a whole run; it is
@@ -806,6 +841,56 @@ def _nested_name(shape_name, class_shapes, shape_dictionary):
     if shapes:
         return names[shapes[0]]
     return _usable_name(_class_name(shape_dictionary))
+
+
+# Reuse (reuse=P) in a generation run (see generate_rdf_graphs_from_dictionary): the probability that a value of a
+# property is an existing entity, the naming plan, the number of entities of each top-level shape and population in
+# all batches (total), and the base IRI. Outside a run, the probability is 0.
+_REUSE = {"probability": 0.0, "plan": None, "total": 0, "base_iri": None}
+
+
+def _pick_index(total, excluded):
+    """An index from 1 to total, chosen uniformly from those not in excluded; None if there is none."""
+    excluded = sorted(index for index in excluded if 1 <= index <= total)
+    if len(excluded) >= total:
+        return None
+    index = random.randint(1, total - len(excluded))
+    for other in excluded:
+        if other > index:
+            break
+        index += 1
+    return index
+
+
+def _linked_entity(result, node, key, property_dictionary, properties, classes, names, incoming):
+    """
+    With reuse: with probability P, an existing entity to use as the next value of a property of node instead of a new
+    entity, else None. It is an entity of a top-level shape or a population (see NamingPlan), with an index from 1 to
+    the scale factor chosen uniformly, so it can be in any batch; never node itself or one of the property's values.
+    Only for properties whose values such entities satisfy, and that these entities can take as values of their own
+    property with the reverse path whatever their other values (see _reuse_value_shape), and whose other properties
+    allow it (see _other_properties_allow_links). That property of theirs must also accept node (see _accepts).
+    classes and names: those that node is generated with. incoming: see _incoming.
+    """
+    state = _REUSE
+    plan = state["plan"]
+    if not state["probability"] or plan is None:
+        return None
+    shape = plan.link_shape(property_dictionary)
+    if shape is None or not _other_properties_allow_links(property_dictionary, properties):
+        return None
+    reverse = plan.reverse_property(shape, _reverse_steps(property_dictionary)[0])
+    if reverse is not None and not _accepts(reverse, node, classes, names):
+        return None
+    if random.random() >= state["probability"]:
+        return None
+    prefix = f'{state["base_iri"]}{plan.names[shape]}_'
+    taken = _values(result, node, key, property_dictionary) | {node}
+    if incoming is not None and _steps(property_dictionary) == incoming[1]:
+        taken.add(incoming[0])  # the entity that node is a value of (see _counts)
+    index = _pick_index(state["total"], {int(str(entity)[len(prefix):]) for entity in taken
+                                         if str(entity).startswith(prefix) and str(entity)[len(prefix):].isdigit()})
+    return None if index is None else plan.iri(shape, index, state["base_iri"])
 
 
 def _nested_iri(result, name):
@@ -1374,8 +1459,10 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                 reused = None
                 if closing and i + given < sh_min_count:  # a required value
                     reused = _closure_value(result, node, value, properties, classes, names)
+                if reused is None:
+                    reused = _linked_entity(result, node, key, value, properties, classes, names, incoming)
                 if reused is None and earlier is not None:
-                    if closing:  # closure can have used an earlier entity already
+                    if closing or _REUSE["probability"]:  # closure or reuse can have used an earlier entity already
                         existing = _values(result, node, key, value)
                         earlier = [entity for entity in earlier if entity not in existing]
                     reused = _earlier_value(earlier, value, ancestors, value_shape_name,
@@ -1541,6 +1628,7 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
     total = first_index + number_of_samples if total is None else total
     offsets = {plan.names[shape]: total for shape in root_shapes if shape in plan.named}
     _NESTED_NAMES.update(names=plan.names, offsets=offsets, batch=batch, batches=batches, numbers={})
+    _REUSE.update(probability=reuse, plan=plan, total=total, base_iri=base_iri)
 
     # Generate RDF samples for each independent node shape (and population)
     try:
@@ -1556,6 +1644,7 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
                                         iri=iri)
     finally:
         _NESTED_NAMES.update(names=None, offsets={}, batch=1, batches=1, numbers={})
+        _REUSE.update(probability=0.0, plan=None, total=0, base_iri=None)
 
     # The links of entities to blank-node shapes (e.g. sh:node [ ... ]) are removed: a blank node in the data does not
     # denote the shape (blank nodes are local to their graph), and its label is made up anew whenever the shapes are
@@ -1622,6 +1711,8 @@ def generate_batch(shapes_graph, dictionary, number, batch_index, seed=None, pro
         raise ValueError(f"The batch index must be from 1 to the number of batches ({batches}), not {batch_index}.")
     if batches > 1 and total is None:
         raise ValueError("The total number of entities per top-level shape must be given for several batches.")
+    if not 0 <= reuse <= 1:
+        raise ValueError(f"The probability of reuse must be from 0 to 1, not {reuse}.")
     if seed is not None:
         # The generator (and exrex) use the global random module; seeding with a string is stable across runs
         random.seed(f"{seed}/{batch_index}")
@@ -1649,8 +1740,12 @@ def generate_graph(shapes, scale_factor, seed=None, provenance=True, base_iri=DE
           keep their form).
     close: a required value is an existing entity of the same top-level entity where possible, instead of a new one
           (closure, see 'rdfgen --help').
-    reuse: if more than 0, the shapes that the properties use as their values also get a population of scale_factor
-          entities each, named like those of the top-level shapes.
+    reuse: the probability (from 0 to 1) that a value of a property is an existing entity from anywhere in the graph,
+          chosen uniformly, instead of a new one: an entity of the shape of sh:node, or of a top-level shape that
+          targets the class of sh:class. Only for properties of one step whose other constraints these entities
+          satisfy, and only if they can take any number of values of their property with the reverse path (no
+          sh:maxCount) and their shape has no sh:or, sh:xone or sh:not. With reuse, the shapes used this way also get
+          scale_factor entities each (a population), named like those of the top-level shapes.
     """
     # bind_namespaces="core": the prefixes of the shapes file win over rdflib's defaults (also in the generated graph)
     shapes_graph = shapes if isinstance(shapes, Graph) else Graph(bind_namespaces="core").parse(shapes)

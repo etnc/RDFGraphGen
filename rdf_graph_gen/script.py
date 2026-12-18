@@ -38,6 +38,16 @@ def _positive_int(value):
     return number
 
 
+def _probability(value):
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a number from 0 to 1, got '{value}'")
+    if not 0 <= number <= 1:
+        raise argparse.ArgumentTypeError(f"expected a number from 0 to 1, got {value}")
+    return number
+
+
 def build_generate_parser():
     parser = argparse.ArgumentParser(
         prog="rdfgen",
@@ -76,6 +86,13 @@ def build_generate_parser():
                         help="closure: a required value of a property (sh:minCount) is an existing entity of the "
                              "same top-level entity where possible, instead of a new entity; this closes cycles, "
                              "e.g. links between routers that form a full mesh")
+    parser.add_argument("--reuse", metavar="P", type=_probability, default=0.0,
+                        help="reuse: with probability P (from 0 to 1), a value of a property whose values are "
+                             "entities of a shape (sh:node) or class (sh:class) is an existing entity of it from "
+                             "anywhere in the graph, instead of a new entity; this links the entities of different "
+                             "top-level entities. The shapes used this way get scale_factor entities each. Only "
+                             "where the existing entities can take the link, e.g. their property with the reverse "
+                             "path has no sh:maxCount (default: 0)")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -140,7 +157,7 @@ def generate(args):
                                       processes=args.processes, seed=args.seed, validate=args.validate,
                                       collect_report=bool(args.report), provenance=not args.no_provenance,
                                       base_iri=args.base_iri or DEFAULT_BASE_IRI, output_format=args.format,
-                                      shapes_graph=shapes_graph, close=args.close)
+                                      shapes_graph=shapes_graph, close=args.close, reuse=args.reuse)
     try:
         summary = generator.generate()
     except OSError as error:
