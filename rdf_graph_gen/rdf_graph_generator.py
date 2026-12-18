@@ -806,8 +806,8 @@ class GeneratedGraph(Graph):
     """
     A generated graph. entity_shapes: (entity, shape) for every generated entity, with the shape it was generated
     from. The data links an entity to its shape with sh:description, except where that would break the shape (a
-    closed shape, see _link_to_shape); validation of the generated graph uses entity_shapes, so that every entity is
-    validated against its shape.
+    closed shape, see _link_to_shape) or the shape is a blank node (see generate_rdf_graphs_from_dictionary);
+    validation of the generated graph uses entity_shapes, so that every entity is validated against its shape.
     """
     def __init__(self, *args, provenance=True, base_iri=DEFAULT_BASE_IRI, close=False, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1456,6 +1456,15 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
                                         iri=iri)
     finally:
         _NESTED_NAMES.update(names=None, root=None, numbers={})
+
+    # The links of entities to blank-node shapes (e.g. sh:node [ ... ]) are removed: a blank node in the data does not
+    # denote the shape (blank nodes are local to their graph), and its label is made up anew whenever the shapes are
+    # parsed, so the output would differ from run to run. (They are written while generating: whether an entity of
+    # sh:node is linked to its first shape decides whether it is linked to its other shapes.) The record of the shapes
+    # of the entities (entity_shapes) keeps them, so that validation still checks these entities against them.
+    for entity, shape in result_graph.entity_shapes:
+        if isinstance(shape, BNode):
+            result_graph.remove((entity, SH.description, shape))
 
     return result_graph
 

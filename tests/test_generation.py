@@ -2,7 +2,7 @@
 import pytest
 from rdflib import RDF, Graph, Literal, SH, URIRef
 
-from support import REPO_ROOT, load_shapes, parse_turtle
+from support import PREFIXES, REPO_ROOT, load_shapes, parse_turtle
 
 from rdf_graph_gen.multiprocess_generate import MultiprocessGenerator
 from rdf_graph_gen.rdf_graph_generator import generate_graph
@@ -271,6 +271,32 @@ def test_entities_of_closed_shapes_are_not_linked_to_their_shape_but_validated(t
     assert set(data.objects(None, SH.description)) == {URIRef("http://example.org/S")}
     # the written data conforms (the addresses are validated through the sh:node constraint of ex:S)
     assert validate_generated(load_shapes(path=shapes), data).conforms
+
+
+def test_entities_of_blank_node_shapes_are_not_linked_to_them_but_validated(tmp_path):
+    # a link to a blank node cannot denote the shape, and its label would change whenever the shapes are parsed
+    shapes = tmp_path / "shapes.ttl"
+    shapes.write_text(PREFIXES + """
+        ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path ex:publisher ; sh:minCount 1 ; sh:maxCount 1 ; sh:node [ a sh:NodeShape ;
+                sh:property [ sh:path ex:city ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] ] ] ;
+            sh:property [ sh:path ex:author ; sh:minCount 1 ; sh:maxCount 1 ; sh:node ex:PersonShape ; sh:node [
+                a sh:NodeShape ; sh:property [ sh:path ex:born ; sh:datatype xsd:date ; sh:minCount 1 ; sh:maxCount 1 ] ] ] .
+        ex:PersonShape a sh:NodeShape ;
+            sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] .
+    """, encoding="utf-8")
+    outputs = []
+    for run in (1, 2):
+        output = tmp_path / f"out-{run}.ttl"
+        summary = MultiprocessGenerator(str(shapes), str(output), 5, 2, processes=1, seed=1, validate=True).generate()
+        # the books, publishers and authors are validated against the shapes they were generated from
+        assert summary.conforms and summary.provenance_focus_nodes == 15
+        outputs.append(output.read_bytes())
+    assert outputs[0] == outputs[1]
+    data = Graph().parse(output)
+    person_shape = URIRef("http://example.org/PersonShape")
+    assert set(data.objects(None, SH.description)) == {URIRef("http://example.org/BookShape"), person_shape}
+    assert len(set(data.subjects(SH.description, person_shape))) == 5  # the authors, also of the blank-node shape
 
 
 def test_failed_attempts_for_xone_leave_no_data():
