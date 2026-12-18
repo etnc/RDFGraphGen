@@ -1,7 +1,10 @@
 import random
 import re
+import unicodedata
 import warnings
+from collections import Counter
 from copy import deepcopy
+from urllib.parse import unquote
 from rdflib import Graph, BNode, Literal
 
 from rdf_graph_gen.shacl_mapping_generator import *
@@ -512,14 +515,28 @@ def _closure_value(result, node, property_dictionary, properties, classes, names
 # population is generated like the entities of a top-level shape: scale factor entities, split over the batches in the
 # same way, with IRIs like theirs).
 
-def _local_name(shape):
-    return re.split(r"[#/:]", str(shape))[-1] if isinstance(shape, URIRef) else ""
+def _local_name(term):
+    return re.split(r"[#/:]", str(term))[-1] if isinstance(term, URIRef) else ""
 
 
-def _short_name(shape):
-    """The local name of a shape without a trailing "Shape" (Person for ex:PersonShape)."""
-    name = _local_name(shape)
-    return name[:-len("Shape")] if name.endswith("Shape") and name != "Shape" else name
+# A UUID, e.g. of a shape named urn:uuid:...: not a name
+_UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+
+
+def _clean_name(name):
+    """
+    A local name as it can be part of an IRI: with percent-encoded characters decoded, and only letters (of any
+    script), digits, - and _ kept (shapes?id=7 gives shapesid7). "" if it does not start with a letter (e.g. 123), or
+    is a UUID: such a name says nothing about the entities.
+    """
+    name = re.sub(r"[^\w-]", "", unicodedata.normalize("NFC", unquote(name)))
+    return name if name[:1].isalpha() and not _UUID.fullmatch(name) else ""
+
+
+def _short_name(name):
+    """A clean name without a trailing "Shape" (in any case, after -, _ or .): Person for PersonShape or person-shape."""
+    short = re.sub(r"[-_]?shape$", "", name, flags=re.IGNORECASE)
+    return short if short[:1].isalpha() else name
 
 
 def _usable_name(name):
@@ -530,20 +547,118 @@ def _usable_name(name):
     return name + "Entity" if not name or re.fullmatch(r"NodeB[0-9]+", name) else name
 
 
-def entity_names(shapes):
+def _class_name(shape_dictionary):
+    """The first clean local name of the classes of a shape's entities (sh:targetClass, then sh:class), or ""."""
+    return next(filter(None, (_clean_name(_local_name(c)) for c in _classes(shape_dictionary))), "")
+
+
+def _path_name(property_dictionary):
     """
-    For each shape, the name that the IRIs of its entities start with when they are reused: its local name without a
-    trailing "Shape" (Person for ex:PersonShape), or its whole local name where two shapes would get the same name
-    (ex:PersonShape and ex:Person). Where they still would (ex:Person and other:Person), or a shape has no local name
-    (a blank node), the name is numbered (Person, Person2). See _usable_name for the other changes.
+    The clean local name of the predicate of the last step of a property's path, with a capital (Author for ex:author):
+    a name for its values. "" if the last step is inverse (its values are the subjects of the predicate).
     """
-    shapes = sorted(shapes, key=str)
-    shorts = [_short_name(shape) for shape in shapes]
+    predicate, inverse = _steps(property_dictionary)[-1]
+    name = "" if inverse else _clean_name(_local_name(predicate))
+    return name[:1].upper() + name[1:]
+
+
+def _parts(value, seen=None):
+    """All shape dictionaries in a shapes dictionary (also nested ones, and those in lists), each once."""
+    seen = set() if seen is None else seen
+    if isinstance(value, dict):
+        if id(value) in seen:
+            return
+        seen.add(id(value))
+        yield value
+        for key, item in value.items():
+            if key != "values":  # (the lists of all values of each parameter)
+                yield from _parts(item, seen)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _parts(item, seen)
+
+
+def _node_uses(dictionary):
+    """
+    For each shape that is used for the values of properties (sh:node, or a named sh:qualifiedValueShape) or for
+    other shapes (sh:node), where it is used: the shapes that use it, with the (property) shape dictionaries.
+    """
+    uses = {}
+    for owner in dictionary:
+        for part in _parts(dictionary[owner]):
+            used = parameter_values(part, SH.node) + [entry["shape"] for entry in part.get("qualified", ())
+                                                      if not isinstance(entry["shape"], dict)]
+            for shape in used:
+                uses.setdefault(shape, []).append((owner, part))
+    return uses
+
+
+def _fingerprint(value, dictionary, seen=()):
+    """
+    A text of a part of a shapes dictionary, without the labels of its blank nodes (which change with each parse): a
+    blank-node shape is given by its constraints.
+    """
+    if isinstance(value, BNode):
+        return "_" + (_fingerprint(dictionary[value], dictionary, seen) if value in dictionary else "")
+    if isinstance(value, dict):
+        if id(value) in seen:
+            return "{}"
+        seen += (id(value),)
+        return "{" + ",".join(sorted(f"{_fingerprint(k, dictionary, seen)}:{_fingerprint(v, dictionary, seen)}"
+                                     for k, v in value.items())) + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(_fingerprint(item, dictionary, seen) for item in value) + "]"
+    return value.n3() if hasattr(value, "n3") else repr(value)
+
+
+def _shape_key(shape, dictionary, uses, keys, visiting=()):
+    """
+    A text that orders shapes the same way each time the shapes graph is parsed: the IRI of a named shape; for a
+    blank-node shape, where it is used (the keys of the shapes that use it, with the paths) and its constraints.
+    keys: the keys found so far.
+    """
+    if isinstance(shape, URIRef):
+        return "0" + str(shape)
+    if shape not in keys:
+        if shape in visiting:
+            return "1"
+        places = sorted(_shape_key(owner, dictionary, uses, keys, visiting + (shape,)) + " "
+                        + _fingerprint(_steps(part), dictionary) for owner, part in uses.get(shape, ()))
+        keys[shape] = "1" + ";".join(places) + "|" + _fingerprint(shape, dictionary)
+    return keys[shape]
+
+
+def entity_names(shapes, dictionary=None):
+    """
+    For each shape, the name that the IRIs of its entities start with (see _clean_name for the characters it keeps):
+    - its local name without a trailing "Shape" (Person for ex:PersonShape), or its whole local name where two shapes
+      would get the same name (ex:PersonShape and ex:Person);
+    - for a shape without a usable local name (a blank node, a UUID, ex:123), given the shapes dictionary: the local
+      name of the class of its entities, else the name of a property whose values it is the shape of (Author for a
+      shape used with sh:node on ex:author, see _path_name), else Entity.
+    Where two shapes would still get the same name (ex:Person and other:Person), the names are numbered (Person,
+    Person2), first those of the shapes with local names, in IRI order, then the others, in an order that does not
+    depend on the labels of blank nodes (see _shape_key; only blank-node shapes that are the same in every respect, and
+    so interchangeable, are in the order of their labels, like the top-level shapes that they are generated for). See
+    _usable_name for the other changes.
+    """
+    dictionary = dictionary or {}
+    local_names = {shape: _clean_name(_local_name(shape)) for shape in shapes}
+    named = sorted((shape for shape in shapes if local_names[shape]), key=str)
+    shorts = {shape: _short_name(local_names[shape]) for shape in named}
+    counts = Counter(shorts.values())
+    candidates = {shape: local_names[shape] if counts[shorts[shape]] > 1 else shorts[shape] for shape in named}
+
+    uses, keys = _node_uses(dictionary), {}
+    others = sorted((shape for shape in shapes if not local_names[shape]),
+                    key=lambda shape: (_shape_key(shape, dictionary, uses, keys), str(shape)))
+    for shape in others:
+        path_names = sorted(filter(None, (_path_name(part) for _, part in uses.get(shape, ()))))
+        candidates[shape] = _class_name(dictionary.get(shape, {})) or next(iter(path_names), "")
+
     names, used = {}, set()
-    for shape, name in zip(shapes, shorts):
-        if shorts.count(name) > 1:
-            name = _local_name(shape)
-        name = _usable_name(name)
+    for shape in named + others:
+        name = _usable_name(candidates[shape])
         base, number = name, 1
         while name in used:
             number += 1
@@ -632,21 +747,9 @@ def _reuse_value_shape(property_dictionary, dictionary, top_level):
     return shape
 
 
-def _property_shapes(value, seen=None):
+def _property_shapes(value):
     """All property shapes in a shapes dictionary (also nested ones, and those in lists), each once."""
-    seen = set() if seen is None else seen
-    if isinstance(value, dict):
-        if id(value) in seen:
-            return
-        seen.add(id(value))
-        if value.get(SH.path) is not None:
-            yield value
-        for key, item in value.items():
-            if key != "values":  # (the lists of all values of each parameter)
-                yield from _property_shapes(item, seen)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _property_shapes(item, seen)
+    return (part for part in _parts(value) if part.get(SH.path) is not None)
 
 
 class NamingPlan:
@@ -659,7 +762,7 @@ class NamingPlan:
         self.top_level = sorted(top_level, key=str)
         value_shapes = {_reuse_value_shape(prop, dictionary, top_level) for prop in _property_shapes(dictionary)}
         self.populations = sorted((value_shapes - {None}) - set(top_level), key=str)
-        self.names = entity_names(set(dictionary) | set(top_level))
+        self.names = entity_names(set(dictionary) | set(top_level), dictionary)
         self.named = {shape for shape in self.top_level + self.populations
                       if _named_entities(_effective_shape(shape, dictionary))}
 
@@ -693,17 +796,16 @@ _NESTED_NAMES = {"names": None, "offsets": {}, "batch": 1, "batches": 1, "number
 
 def _nested_name(shape_name, class_shapes, shape_dictionary):
     """
-    The name of a new entity (see _NESTED_NAMES): that of its shape, or of a shape of its class, or else the local
-    name of its class, or Entity; None outside a generation run.
+    The name of a new entity (see _NESTED_NAMES): that of its shape, or of a shape of its class (see entity_names),
+    or else the local name of its class, or Entity; None outside a generation run.
     """
     names = _NESTED_NAMES["names"]
     if names is None:
         return None
-    shapes = ([shape_name] if shape_name else []) + class_shapes
+    shapes = [shape for shape in ([shape_name] if shape_name else []) + class_shapes if shape in names]
     if shapes:
-        return names.get(shapes[0]) or _usable_name(_short_name(shapes[0]))
-    classes = _classes(shape_dictionary)
-    return _usable_name(_local_name(classes[0]) if classes else "")
+        return names[shapes[0]]
+    return _usable_name(_class_name(shape_dictionary))
 
 
 def _nested_iri(result, name):
