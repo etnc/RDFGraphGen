@@ -38,7 +38,7 @@ For reproducible graphs, e.g. for benchmarks, use `--seed`: the same seed always
 
 The output file starts with a comment that records how it was generated: the RDFGraphGen version, the shapes file and its SHA-256 hash, the scale factor, the batch size, the seed and the options. With the same values, the same graph is generated again.
 
-The IRIs of the generated entities start with `http://example.org/ns#`; use `--base-iri` to choose another namespace, e.g. `--base-iri https://data.example.com/`. The entities of the top-level shapes are named after their shape and numbered, e.g. `Person_17` for the 17th entity of `ex:PersonShape`, and the other entities with IRIs are named after the one they belong to, e.g. `Conference_1_Ticket_2` for the second ticket of the first conference. IRIs that a shape constrains with `sh:pattern` are generated from the pattern.
+The IRIs of the generated entities start with `http://example.org/ns#`; use `--base-iri` to choose another namespace, e.g. `--base-iri https://data.example.com/`. The entities are named after their shape and numbered, e.g. `Person_17` for the 17th entity of `ex:PersonShape`. The entities of a top-level shape have the numbers from 1 to the scale factor; other entities, e.g. the tickets of the conferences, are numbered on from there (`Ticket_1`, `Ticket_2`, ...; with several batches, the batches take turns, so some numbers near the end can be skipped). IRIs that a shape constrains with `sh:pattern` are generated from the pattern.
 
 The output is written in Turtle, or in N-Triples with `--format ntriples` (the default for an output file ending in `.nt`).
 

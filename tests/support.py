@@ -66,9 +66,8 @@ def validator_bug(description):
     return pytest.mark.xfail(strict=True, raises=AssertionError, reason=f"pySHACL bug: {description}")
 
 
-# The start of the IRIs of generated entities (the default base IRI), and a name in them: no "_" before a digit
+# The start of the IRIs of generated entities (the default base IRI)
 NS = "http://example.org/ns#"
-NAME = r"(?:(?!_[0-9])\w)+"
 
 
 def _local_names(graph, pattern):
@@ -78,14 +77,14 @@ def _local_names(graph, pattern):
 
 def named(graph):
     """The local names of the entities with IRIs made of a name and an index (e.g. Person_17)."""
-    return _local_names(graph, rf"(?!NodeB[0-9]+_){NAME}_[0-9]+")
-
-
-def nested(graph):
-    """The local names of the entities named after another one (e.g. Conference_1_Ticket_2)."""
-    return _local_names(graph, rf"{NAME}_[0-9]+_{NAME}_[0-9]+")
+    return _local_names(graph, r"(?!NodeB[0-9]+_).+_[0-9]+")
 
 
 def numbered(graph):
     """The local names of the entities with numbered IRIs (e.g. NodeB1_100)."""
     return _local_names(graph, r"NodeB[0-9]+_[0-9]+")
+
+
+def names(prefix, indices):
+    """E.g. names("Person", range(1, 4)) == {"Person_1", "Person_2", "Person_3"}."""
+    return {f"{prefix}_{index}" for index in indices}

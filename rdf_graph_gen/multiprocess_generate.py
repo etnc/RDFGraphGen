@@ -55,10 +55,12 @@ _worker_state = {}
 
 
 def _init_worker(shapes_graph, dictionary, seed, validate, collect_report, provenance=True,
-                 base_iri=DEFAULT_BASE_IRI, output_format="turtle", close=False, reuse=0.0, batch_size=1000):
+                 base_iri=DEFAULT_BASE_IRI, output_format="turtle", close=False, reuse=0.0, batch_size=1000, batches=1,
+                 total=None):
     _worker_state.update(shapes_graph=shapes_graph, dictionary=dictionary, seed=seed, validate=validate,
                          collect_report=collect_report, provenance=provenance, base_iri=base_iri,
-                         output_format=output_format, close=close, reuse=reuse, batch_size=batch_size)
+                         output_format=output_format, close=close, reuse=reuse, batch_size=batch_size,
+                         batches=batches, total=total)
 
 
 def _generate_batch(batch_index, size):
@@ -69,7 +71,7 @@ def _generate_batch(batch_index, size):
     state = _worker_state
     graph = generate_batch(state["shapes_graph"], state["dictionary"], size, batch_index, state["seed"],
                            state["provenance"], state["base_iri"], state["close"], state["reuse"],
-                           (batch_index - 1) * state["batch_size"])
+                           (batch_index - 1) * state["batch_size"], state["batches"], state["total"])
     statistics = graph_statistics(graph)
     validation = None
     if state["validate"]:
@@ -177,9 +179,10 @@ class MultiprocessGenerator:
 
     def _batch_results(self):
         """The results of all batches, in batch order. Only a few batches are held in memory at any time."""
-        init_args = (self.shape, self.dictionary, self.seed, self.validate, self.collect_report, self.provenance,
-                     self.base_iri, self.output_format, self.close, self.reuse, self.batch_size)
         number_of_batches = -(-self.graph_number // self.batch_size)
+        init_args = (self.shape, self.dictionary, self.seed, self.validate, self.collect_report, self.provenance,
+                     self.base_iri, self.output_format, self.close, self.reuse, self.batch_size, number_of_batches,
+                     self.graph_number)
         processes = min(self.processes, number_of_batches)
 
         if processes <= 1:
