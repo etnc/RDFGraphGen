@@ -25,11 +25,12 @@ from typing import Optional
 
 from rdflib import BNode, Graph, Literal, RDF, RDFS, SH, URIRef
 
+from rdf_graph_gen.shacl_mapping_generator import TARGET_PARAMETERS, find_node_shapes
+
 # Predicate the generator uses to link a generated entity to the shape it was generated from.
 PROVENANCE_PREDICATE = SH.description
 
 _COMPONENT_SUFFIX = "ConstraintComponent"
-_TARGET_PREDICATES = (SH.targetNode, SH.targetClass, SH.targetSubjectsOf, SH.targetObjectsOf)
 
 
 class ValidatorUnavailableError(RuntimeError):
@@ -259,12 +260,13 @@ class ValidationAccumulator:
 
 
 def _shape_nodes(shapes_graph):
-    return set(shapes_graph.subjects(RDF.type, SH.NodeShape)) | set(shapes_graph.subjects(RDF.type, SH.PropertyShape))
+    # The node shapes (also those without "a sh:NodeShape") and the declared property shapes
+    return find_node_shapes(shapes_graph) | set(shapes_graph.subjects(RDF.type, SH.PropertyShape))
 
 
 def _shapes_with_targets(shapes_graph):
     """Shapes with explicit target declarations, and shapes that are also classes (implicit class targets)."""
-    shapes = {s for p in _TARGET_PREDICATES for s in shapes_graph.subjects(p, None)}
+    shapes = {s for p in TARGET_PARAMETERS for s in shapes_graph.subjects(p, None)}
     shapes |= {s for s in _shape_nodes(shapes_graph) if (s, RDF.type, RDFS.Class) in shapes_graph}
     return shapes
 
@@ -276,7 +278,7 @@ def _add_targeted_copy(validation_shapes, shapes_graph, shape, nodes):
         if predicate == RDF.type:
             if value in (SH.NodeShape, SH.PropertyShape):
                 validation_shapes.add((copy, predicate, value))
-        elif predicate not in _TARGET_PREDICATES:
+        elif predicate not in TARGET_PARAMETERS:
             validation_shapes.add((copy, predicate, value))
     for node in nodes:
         validation_shapes.add((copy, SH.targetNode, node))

@@ -101,7 +101,6 @@ NOT_CHECKED = [
     ("closed", "sh:closed true ; sh:property [ sh:path ex:p ]", "ex:x ex:p 1 ."),
     ("unsupported-path", "sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:minCount 1 ]",
      "ex:x ex:a 1 ."),
-    ("unknown-shape-of-sh-node", "sh:property [ sh:path ex:p ; sh:node ex:Unknown ]", "ex:x ex:p ex:y ."),
 ]
 
 T_SHAPE = "ex:T a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."
@@ -132,6 +131,11 @@ def test_the_checker_agrees_with_pyshacl(constraints, data, expected):
 @pytest.mark.parametrize("constraints, data", [pytest.param(c, d, id=name) for name, c, d in NOT_CHECKED])
 def test_what_the_checker_does_not_check_is_unknown(constraints, data):
     assert check(constraints, data)[0] is None
+
+
+def test_a_shape_that_is_not_defined_has_no_constraints():
+    # SHACL reads every value of sh:node as a shape, so one that is not defined is a shape without constraints
+    assert check("sh:property [ sh:path ex:p ; sh:node ex:Undefined ]", "ex:x ex:p ex:y .") == (True, True)
 
 
 def test_the_checker_agrees_with_pyshacl_on_generated_data():

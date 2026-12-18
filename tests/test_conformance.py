@@ -295,6 +295,16 @@ CASES = [
     # shape references and node values
     case("node", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:node ex:T ; sh:minCount 1 ] .
             ex:T a sh:NodeShape ; sh:property [ sh:path ex:q ; sh:datatype xsd:integer ; sh:minCount 1 ] ."""),
+    # shapes without "a sh:NodeShape", which SHACL does not require
+    case("shapes-without-a-type", """ex:S sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:node ex:T ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:q ; sh:node [ sh:property [ sh:path ex:r ; sh:datatype xsd:integer ; sh:minCount 1 ] ] ;
+                          sh:minCount 1 ] ;
+            sh:property [ sh:path ex:s ; sh:qualifiedValueShape ex:U ; sh:qualifiedMinCount 1 ] .
+            ex:T sh:property [ sh:path ex:t ; sh:datatype xsd:integer ; sh:minCount 1 ] .
+            ex:U sh:class ex:D ; sh:property [ sh:path ex:u ; sh:minCount 1 ] ."""),
+    case("shape-without-a-type-or-target", "ex:S sh:property [ sh:path ex:p ; sh:datatype xsd:integer ; sh:minCount 1 ] ."),
+    case("blank-node-shape-without-a-type", "[ sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:minCount 1 ] ] ."),
     case("nested-property-shape", """ex:S a sh:NodeShape ;
             sh:property [ sh:path ex:address ; sh:property [ sh:path ex:street ; sh:minCount 1 ] ] ."""),
     case("node-on-node-shape", """ex:S a sh:NodeShape ; sh:node ex:T ; sh:property [ sh:path ex:p ; sh:datatype xsd:string ] .

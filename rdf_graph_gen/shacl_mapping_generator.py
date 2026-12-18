@@ -300,31 +300,27 @@ def update_dictionary(dict1, dict2):
             dict1[key2] = value2
 
 
-"""
-Function Explanation:
----------------------
-The `find_node_shapes` function identifies and returns the unique SHACL Node Shapes present in a given RDF Shapes graph.
-
-Parameters:
------------
-shapes_graph (rdflib.Graph): The RDF Shapes graph to analyze.
-
-Returns:
---------
-set: A set containing the unique SHACL Node Shapes identified in the given RDF Shapes graph.
-
-Example:
---------
-# Assuming SHACL Node Shapes are represented in the graph
-shapes_graph = ...  # Some RDF Shapes graph
-node_shapes = find_node_shapes(shapes_graph)
-# Result: A set of unique SHACL Node Shapes in the RDF Shapes graph.
-"""
+# The targets of a shape (SHACL section 2.1.3)
+TARGET_PARAMETERS = (SH.targetClass, SH.targetNode, SH.targetSubjectsOf, SH.targetObjectsOf)
 
 
 def find_node_shapes(shapes_graph):
-    # Use RDFlib to identify unique SHACL Node Shapes
-    node_shapes = {s for s in shapes_graph.subjects(RDF.type, SH.NodeShape)}
+    """
+    The node shapes of a shapes graph: the shapes without sh:path. Like SHACL (section 2.1) and pySHACL, this counts
+    the shapes declared with "a sh:NodeShape", and also the shapes without a declaration: the subjects of targets, of
+    sh:property and of sh:node, the values of sh:node, sh:not and sh:qualifiedValueShape, and the members of the lists
+    of sh:and, sh:or and sh:xone. Of these, a blank node is a node shape of its own only if it is a value of sh:node or
+    is not part of another shape (e.g. "[ sh:targetClass ex:Person ; ... ]"); otherwise (e.g. in an sh:or list) it is
+    read as a part of the shape that contains it.
+    """
+    node_shapes = set(shapes_graph.subjects(RDF.type, SH.NodeShape))
+    candidates = {s for p in TARGET_PARAMETERS + (SH.property, SH.node) for s in shapes_graph.subjects(p, None)}
+    candidates |= {o for p in (SH["not"], SH.qualifiedValueShape) for o in shapes_graph.objects(None, p)}
+    candidates |= {item for p in SHAPE_LIST_PARAMETERS for shape_list in shapes_graph.objects(None, p)
+                   for item in shapes_graph.items(shape_list)}
+    shapes = {s for s in candidates if isinstance(s, URIRef) or next(shapes_graph.subjects(None, s), None) is None}
+    shapes |= {o for o in shapes_graph.objects(None, SH.node) if isinstance(o, (URIRef, BNode))}
+    node_shapes |= {s for s in shapes if (s, SH.path, None) not in shapes_graph}
     return node_shapes
 
 
@@ -786,6 +782,10 @@ Note: This function assumes the presence of the 'find_node_shapes' and 'shape_to
 def generate_dictionary_from_shapes_graph(shapes_graph):
     # Identify all node shapes in the RDF Shapes graph
     node_shapes = find_node_shapes(shapes_graph)
+    for n in sorted(node_shapes, key=str):
+        if next(shapes_graph.predicate_objects(n), None) is None:
+            warnings.warn(f"The shape {n} is used but not defined in the shapes graph, so it has no constraints.",
+                          stacklevel=2)
 
     # Initialize an empty dictionary to store converted shapes
     dictionary = {}

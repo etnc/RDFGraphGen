@@ -94,7 +94,7 @@ RDFGraphGen generates data for the constraints of SHACL Core, except for those l
 
 | Feature | Support |
 |---|---|
-| Node shapes | Shapes declared with `a sh:NodeShape`. Entities are generated for each top-level node shape, i.e. a shape that no other shape uses; the other shapes are generated as parts of these entities. |
+| Node shapes | Shapes without `sh:path`, declared with `a sh:NodeShape` or not: as in SHACL, e.g. a shape with a target or with `sh:property`, or one used with `sh:node`, is a shape too. Entities are generated for each top-level node shape, i.e. a shape that no other shape uses; the other shapes are generated as parts of these entities. |
 | Targets | `sh:targetClass`: the generated entities are instances of the class. `sh:targetNode`, `sh:targetSubjectsOf` and `sh:targetObjectsOf` are not used for generation (the conformance check still checks the nodes they select). |
 | Property paths | Predicate, sequence and inverse paths, also nested. Not supported: alternative paths, `sh:zeroOrMorePath`, `sh:oneOrMorePath` and `sh:zeroOrOnePath` (such a property is skipped, with a warning). |
 | Value type | `sh:class`, `sh:datatype` (see below), `sh:nodeKind` |

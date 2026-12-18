@@ -3,12 +3,12 @@ import re
 import warnings
 
 import pytest
-from rdflib import Literal, SH, URIRef
+from rdflib import BNode, Literal, SH, URIRef
 
 from support import parse_turtle
 
-from rdf_graph_gen.shacl_mapping_generator import (find_independent_node_shapes, generate_dictionary_from_shapes_graph,
-                                                   parameter_values)
+from rdf_graph_gen.shacl_mapping_generator import (find_independent_node_shapes, find_node_shapes,
+                                                   generate_dictionary_from_shapes_graph, parameter_values)
 
 EX = "http://example.org/"
 
@@ -37,6 +37,7 @@ def test_repeated_values_are_all_kept():
         ex:S a sh:NodeShape ; sh:class ex:A, ex:B ;
             sh:or ( [ sh:property [ sh:path ex:a ] ] ) ; sh:or ( [ sh:property [ sh:path ex:b ] ] ) ;
             sh:property [ sh:path ex:p ; sh:node ex:T, ex:U ; sh:hasValue 1, 2 ] .
+        ex:T a sh:NodeShape . ex:U a sh:NodeShape .
     """)
     assert set(parameter_values(shape, SH["class"])) == {URIRef(EX + "A"), URIRef(EX + "B")}
     assert len(parameter_values(shape, SH["or"])) == 2
@@ -183,6 +184,42 @@ def test_shapes_used_by_other_shapes_are_not_top_level():
         ex:Node a sh:NodeShape . ex:Qualified a sh:NodeShape . ex:InOr a sh:NodeShape .
         ex:InNestedXone a sh:NodeShape . ex:Negated a sh:NodeShape . ex:ViaPropertyShape a sh:NodeShape .
     """) == {"S"}
+
+
+UNTYPED_SHAPES = """
+    ex:Targeted sh:targetClass ex:C .
+    ex:WithProperties
+        sh:property [ sh:path ex:a ; sh:node ex:Node ; sh:qualifiedValueShape ex:Qualified ; sh:qualifiedMinCount 1 ] ;
+        sh:or ( ex:InOr [ sh:property [ sh:path ex:b ] ] ) ; sh:not ex:Negated .
+    ex:WithANode sh:node ex:NodeOfTheShape .
+    ex:PropertyShapeWithATarget sh:targetClass ex:C ; sh:path ex:c .
+    ex:NotAShape ex:p ex:q .
+    [ sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:node [ sh:property [ sh:path ex:e ] ] ] ] .
+"""
+
+
+def test_shapes_without_a_type_are_found():
+    # SHACL does not require "a sh:NodeShape": the subjects of targets, sh:property and sh:node, and the values of
+    # sh:node, sh:not, sh:qualifiedValueShape and in the lists of sh:and, sh:or and sh:xone are shapes too
+    shapes = find_node_shapes(parse_turtle(UNTYPED_SHAPES))
+    assert {str(shape)[len(EX):] for shape in shapes if isinstance(shape, URIRef)} == {
+        "Targeted", "WithProperties", "Node", "Qualified", "InOr", "Negated", "WithANode", "NodeOfTheShape"}
+    # of the blank nodes, the shape with a target and the shape of its sh:node; the one in the sh:or list is a part
+    # of the shape that contains it, and the property shapes have sh:path
+    assert sum(isinstance(shape, BNode) for shape in shapes) == 2
+
+
+def test_shapes_without_a_type_are_top_level_unless_used():
+    top_level = find_independent_node_shapes(parse_turtle(UNTYPED_SHAPES))
+    assert {str(shape)[len(EX):] for shape in top_level if isinstance(shape, URIRef)} == {
+        "Targeted", "WithProperties", "WithANode"}
+    assert sum(isinstance(shape, BNode) for shape in top_level) == 1
+
+
+def test_a_shape_that_is_used_but_not_defined_produces_a_warning():
+    with pytest.warns(UserWarning, match=f"The shape {EX}Undefined is used but not defined in the shapes graph"):
+        shape = parse_shape("ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:node ex:Undefined ] .", "Undefined")
+    assert shape == {}
 
 
 def test_a_shape_that_uses_only_itself_is_top_level():

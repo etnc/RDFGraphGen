@@ -48,6 +48,15 @@ def test_provenance_link_to_an_unknown_shape_is_ignored():
     assert validate_generated(parse_turtle(SHAPES), data).vacuous
 
 
+def test_provenance_link_to_a_shape_without_a_type_makes_the_entity_a_focus_node():
+    # SHACL does not require "a sh:NodeShape"
+    shapes = parse_turtle("ex:ValueShape sh:property [ sh:path ex:value ; sh:datatype xsd:integer ; sh:minCount 1 ] .")
+    data = parse_turtle('ex:n1 sh:description ex:ValueShape ; ex:value "not an integer" .')
+    summary = validate_generated(shapes, data)
+    assert summary.provenance_focus_nodes == 1
+    assert not summary.conforms
+
+
 def test_declared_target_class_selects_instances_including_subclasses():
     shapes = parse_turtle(SHAPES + "ex:ValueShape sh:targetClass ex:Thing .")
     data = parse_turtle("""
