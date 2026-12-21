@@ -5,7 +5,8 @@ from support import NS, REPO_ROOT, load_shapes, parse_turtle
 
 from rdf_graph_gen.graph_statistics import GraphStatistics, StatisticsAccumulator, graph_statistics
 from rdf_graph_gen.multiprocess_generate import MultiprocessGenerator
-from rdf_graph_gen.rdf_graph_generator import GeneratedGraph, LinkTarget, generate_graph
+from rdf_graph_gen.rdf_graph_generator import GeneratedGraph, LinkTarget, generate_batch, generate_graph
+from rdf_graph_gen.shacl_mapping_generator import generate_dictionary_from_shapes_graph
 
 THREE_COMPLEX = str(REPO_ROOT / "experiment_suite" / "shape-three-complex.ttl")
 
@@ -32,6 +33,7 @@ def test_a_constant_shared_by_entities_is_not_a_node():
     graph = parse_turtle("""
         ex:a sh:description ex:S ; ex:colour ex:Red .
         ex:b sh:description ex:S ; ex:colour ex:Red .
+        ex:Red a ex:Colour .
     """)
     statistics = graph_statistics(graph)
     assert (statistics.nodes, statistics.links, statistics.components) == (2, 0, 2)
@@ -139,3 +141,28 @@ def test_an_entity_with_triples_only_in_other_batches_is_a_node():
             accumulator.add(graph_statistics(batch))
         assert accumulator.summary() == expected
         assert accumulator.summary() == expected  # (summary does not change the accumulator)
+
+
+def test_a_triple_that_several_batches_generate_counts_once():
+    # every batch gives the values of sh:in their class (e.g. ex:alice a ex:Person); the things are IRIs that each
+    # batch generates, without a shape
+    shapes = load_shapes("""
+        ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:in ( ex:alice ex:bob ) ; sh:class ex:Person ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:q ; sh:nodeKind sh:IRI ; sh:class ex:Thing ; sh:minCount 1 ; sh:maxCount 1 ] .
+    """)
+    dictionary = generate_dictionary_from_shapes_graph(shapes)
+    batches = [generate_batch(shapes, dictionary, 2, index, seed=1, batches=3, total=6) for index in (1, 2, 3)]
+    whole = GeneratedGraph()
+    for batch in batches:
+        whole += batch
+        whole.entity_shapes += batch.entity_shapes
+    assert sum(len(batch) for batch in batches) > len(whole)
+    # only the triples between terms of the shapes are kept for this (not those of the things)
+    shared = set().union(*(graph_statistics(batch).shared_triples for batch in batches))
+    assert {str(subject) for subject, _, _ in shared} == {"http://example.org/alice", "http://example.org/bob"}
+    accumulator = StatisticsAccumulator()
+    for batch in batches:
+        accumulator.add(graph_statistics(batch))
+    assert accumulator.summary() == graph_statistics(whole)
+    assert accumulator.summary().triples == len(whole)

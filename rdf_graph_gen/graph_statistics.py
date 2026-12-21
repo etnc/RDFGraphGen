@@ -8,7 +8,8 @@ connected components ignore the direction of the links, and the average degree c
 
 The statistics of a graph generated in batches are computed per batch and combined (see StatisticsAccumulator). With
 reuse, a batch can link to entities of other batches: such a link counts in the batch that has its triple, and the
-entity is a node of its own batch; the components that such links join are merged across the batches.
+entity is a node of its own batch; the components that such links join are merged across the batches. A triple that
+several batches generate (between terms of the shapes, e.g. the class of a value of sh:in) counts once.
 """
 from array import array
 from dataclasses import dataclass, field
@@ -38,6 +39,8 @@ class GraphStatistics:
     largest_component: int = 0
     # for a batch with links to other batches (see graph_statistics)
     batch_components: Optional[BatchComponents] = field(default=None, compare=False, repr=False)
+    # for a batch: the triples that other batches can have as well (see graph_statistics)
+    shared_triples: frozenset = field(default=frozenset(), compare=False, repr=False)
 
     def add(self, other):
         """Add the statistics of another part of a graph that no link joins to this one (see StatisticsAccumulator)."""
@@ -67,7 +70,9 @@ def graph_statistics(graph):
     """
     The statistics of a graph. The entities are those of a generated graph (entity_shapes), or else the nodes that
     link to a shape (sh:description). For a batch of a generated graph that links to entities of other batches or
-    whose entities other batches can link to (with reuse), batch_components holds what merging needs.
+    whose entities other batches can link to (with reuse), batch_components holds what merging needs. For a generated
+    graph, shared_triples are its triples without a node or an IRI that it generated, e.g. the class of a value of
+    sh:in: other batches can generate them as well.
     """
     entity_shapes = getattr(graph, "entity_shapes", None)
     if entity_shapes is None:
@@ -95,6 +100,10 @@ def graph_statistics(graph):
             parent[node], node = top, parent[node]
         return top
 
+    generated = getattr(graph, "iris_from_constraints", None)
+    generated = None if generated is None else set(generated.values())
+    shared = set()
+
     links = 0
     for triple in graph:
         ends = [number(term) for term in triple[::2] if term in entities or term in others or isinstance(term, BNode)]
@@ -103,6 +112,8 @@ def graph_statistics(graph):
             first, second = root(ends[0]), root(ends[1])
             if first != second:
                 parent[second] = first
+        elif not ends and generated is not None and triple[0] not in generated and triple[2] not in generated:
+            shared.add(triple)
 
     sizes = {}  # the number of nodes of each component, by its root (the entities of other batches do not count)
     for term, node in numbers.items():
@@ -110,7 +121,7 @@ def graph_statistics(graph):
         sizes[top] = sizes.get(top, 0) + (term not in others)
     own = [size for size in sizes.values() if size]
     statistics = GraphStatistics(triples=len(graph), nodes=sum(own), links=links, components=len(own),
-                                 largest_component=max(own, default=0))
+                                 largest_component=max(own, default=0), shared_triples=frozenset(shared))
     linkable = getattr(graph, "linkable_entities", {})
     if others or linkable:
         components = {top: component for component, top in enumerate(sizes)}
@@ -138,9 +149,12 @@ class StatisticsAccumulator:
         self._linkable = {}  # shape: the component of each of its entities by index - 1 (-1: none)
         self._linked = array("q")  # (component, shape number, index) for each link to an entity of another batch
         self._shapes = {}  # shape: its number
+        self._shared = set()  # the triples that several batches can have (see GraphStatistics.shared_triples)
 
     def add(self, statistics):
         """Add the statistics of a batch (see graph_statistics)."""
+        self._total.triples -= len(statistics.shared_triples)
+        self._shared |= statistics.shared_triples
         batch = statistics.batch_components
         if batch is None:
             self._total.add(statistics)
@@ -161,8 +175,8 @@ class StatisticsAccumulator:
 
     def summary(self):
         """The statistics of the whole graph (once all batches are added)."""
-        total = GraphStatistics(self._total.triples, self._total.nodes, self._total.links, self._total.components,
-                                self._total.largest_component)
+        total = GraphStatistics(self._total.triples + len(self._shared), self._total.nodes, self._total.links,
+                                self._total.components, self._total.largest_component)
         parent, sizes = array("q", self._parent), array("q", self._sizes)
 
         def root(component):
