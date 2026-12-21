@@ -10,8 +10,7 @@ the average degree counts both ends of each link.
 The statistics of a graph generated in batches are computed per batch and combined (see StatisticsAccumulator). With
 reuse, a batch can link to entities of other batches: such a link counts in the batch that has its triple, and the
 entity is a node of its own batch; the components that such links join are merged across the batches. A triple that
-several batches generate (between terms of the shapes, e.g. the class of a value of sh:in) counts once. An IRI that
-several batches generate from a pattern (sh:pattern: a batch avoids only the IRIs it generated) is a node of each.
+several batches generate (between terms of the shapes, e.g. the class of a value of sh:in) counts once.
 """
 from array import array
 from dataclasses import dataclass, field

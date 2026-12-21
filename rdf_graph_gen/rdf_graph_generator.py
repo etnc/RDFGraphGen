@@ -976,6 +976,7 @@ def _new_entity_iri(result, batchID, form=None, name=None):
         if iri is not None:
             if isinstance(result, GeneratedGraph):
                 result.iris_from_constraints[number] = iri
+                result.iri_forms[iri] = (tuple(form[0]), form[1], form[2])
             return iri
         warnings.warn(f"No new IRI with the pattern(s) {form[0]} and a length from {form[1]} to {form[2]} was "
                       f"found, so the node gets a {'named' if name is not None else 'numbered'} IRI.", stacklevel=2)
@@ -1027,6 +1028,9 @@ class GeneratedGraph(Graph):
         # the IRIs of the generated entities, named (see NamingPlan, _nested_iri) or generated from their constraints
         # (sh:pattern), by the number of the entity (see _entity_iri)
         self.iris_from_constraints = {}
+        # the IRIs generated from their constraints, with these constraints (see _iri_form), so that an IRI that
+        # another batch has as well can be replaced by a new one (see rdf_graph_gen.multiprocess_generate)
+        self.iri_forms = {}
 
 
 def _link_to_shape(result, entity, shape, written):

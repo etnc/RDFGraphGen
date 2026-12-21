@@ -1,10 +1,13 @@
 """Tests of the generation process: reproducibility, batching and parallelism, and per-batch validation."""
+import random
+import re
+
 import pytest
 from rdflib import RDF, Graph, Literal, SH, URIRef
 
 from support import PREFIXES, REPO_ROOT, load_shapes, parse_turtle
 
-from rdf_graph_gen.multiprocess_generate import MultiprocessGenerator
+from rdf_graph_gen.multiprocess_generate import PLACEHOLDER, MultiprocessGenerator, UniqueIris
 from rdf_graph_gen.rdf_graph_generator import generate_graph
 from rdf_graph_gen.shacl_mapping_generator import define_dependencies, generate_dictionary_from_shapes_graph
 from rdf_graph_gen.validation import validate_generated
@@ -49,6 +52,92 @@ def test_entity_identifiers_are_unique_across_batches(tmp_path):
     graph = Graph().parse(output)
     # 40 top-level entities, each with one address and one date entity: 120 distinct generated entities
     assert len(set(graph.subjects(SH.description, None))) == 120
+
+
+# Books whose authors have IRIs from a pattern that allows only ten IRIs, so that batches repeat each other's
+AUTHORS_FROM_A_PATTERN = """
+    @prefix sh: <http://www.w3.org/ns/shacl#> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+    @prefix ex: <http://example.org/> .
+    ex:BookShape a sh:NodeShape ;
+        sh:property [ sh:path ex:author ; sh:node ex:AuthorShape ; sh:minCount 1 ; sh:maxCount 1 ] .
+    ex:AuthorShape a sh:NodeShape ; sh:nodeKind sh:IRI ; sh:pattern "^https://example[.]org/author/[0-9]$" ;
+        sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] .
+"""
+
+
+@pytest.mark.parametrize("output_format", ["turtle", "ntriples"])
+def test_iris_from_patterns_are_unique_across_batches(tmp_path, output_format):
+    # a batch avoids only its own IRIs: an IRI that an earlier batch has is replaced, or two books would have one
+    # author with two names
+    shapes = tmp_path / "shapes.ttl"
+    shapes.write_text(AUTHORS_FROM_A_PATTERN, encoding="utf-8")
+    outputs = []
+    for processes in (1, 2):
+        output = tmp_path / f"out-{processes}"
+        MultiprocessGenerator(str(shapes), str(output), 8, 4, processes=processes, seed=1,
+                              output_format=output_format).generate()
+        outputs.append(output.read_text(encoding="utf-8"))
+    assert outputs[0] == outputs[1]
+    assert "urn:x-rdfgraphgen" not in outputs[0]
+    graph = Graph().parse(data=outputs[0], format=output_format)
+    authors = set(graph.objects(None, URIRef("http://example.org/author")))
+    assert len(authors) == 8 and all(re.fullmatch(r"https://example\.org/author/[0-9]", str(a)) for a in authors)
+    assert validate_generated(load_shapes(path=shapes), graph).conforms
+
+
+def test_a_repeated_iri_that_cannot_be_replaced_produces_a_warning(tmp_path):
+    shapes = tmp_path / "shapes.ttl"
+    shapes.write_text(AUTHORS_FROM_A_PATTERN, encoding="utf-8")
+    with pytest.warns(UserWarning, match="which an earlier batch has as well"):
+        # twelve authors, but the pattern allows only ten IRIs
+        MultiprocessGenerator(str(shapes), str(tmp_path / "out.ttl"), 12, 4, processes=1, seed=1).generate()
+
+
+def _two_batches_with_one_iri(pattern, second):
+    """Resolve a batch with author/1, then one with second (IRIs from pattern); return the text of the second."""
+    forms = [((pattern,), None, None)]
+    unique = UniqueIris(seed=1, base_iri="http://example.org/ns#")
+    iri = "https://example.org/author/1"
+    text, _ = unique.resolve(1, f"<{PLACEHOLDER}{iri}> <http://example.org/name> \"A\" .\n", None, (forms, {iri: 0}))
+    assert text == f"<{iri}> <http://example.org/name> \"A\" .\n"
+    return unique.resolve(2, "".join(f"<{PLACEHOLDER}{iri}> <http://example.org/p> <{PLACEHOLDER}{iri}> .\n"
+                                     for iri in second),
+                          None, (forms, dict.fromkeys(second, 0)))[0]
+
+
+def test_a_replaced_iri_is_replaced_in_the_validation_report_too():
+    iri, other = "https://example.org/author/1", "https://example.org/author/2"
+    forms = [(("^https://example[.]org/author/[0-9]$",), None, None)]
+    unique = UniqueIris(seed=1, base_iri="http://example.org/ns#")
+    unique.resolve(1, f"<{PLACEHOLDER}{iri}> <http://example.org/name> \"A\" .\n", None, (forms, {iri: 0}))
+    focus = "<http://www.w3.org/ns/shacl#focusNode>"
+    report = f"_:r {focus} <{iri}> .\n_:s {focus} <{other}> .\n"
+    text, (_, report) = unique.resolve(2, f"<{PLACEHOLDER}{iri}> <{PLACEHOLDER}{other}> .\n", ("summary", report),
+                                       (forms, {iri: 0, other: 0}))
+    new = re.fullmatch(r"<(\S+)> <(\S+)> \.\n", text).group(1)
+    assert new not in (iri, other) and re.fullmatch(r"https://example\.org/author/[0-9]", new)
+    assert text == f"<{new}> <{other}> .\n"
+    assert report == f"_:r {focus} <{new}> .\n_:s {focus} <{other}> .\n"
+
+
+def test_a_new_iri_depends_only_on_the_seed_and_the_batch():
+    # (in a worker process, or after other batches in this process, the random module is in another state)
+    pattern, second = "^https://example[.]org/author/[0-9]{3}$", ["https://example.org/author/1"]
+    texts = []
+    for state in (1, 2):
+        random.seed(state)
+        before = random.getstate()
+        texts.append(_two_batches_with_one_iri(pattern, second))
+        assert random.getstate() == before  # (the generation of the batches in this process is not affected)
+    assert texts[0] == texts[1] and "author/1>" not in texts[0]
+
+
+def test_a_new_iri_is_never_one_that_its_batch_has():
+    # only author/1 and author/2 fit the pattern, the first batch has author/1 and the second has both
+    second = ["https://example.org/author/1", "https://example.org/author/2"]
+    with pytest.warns(UserWarning, match="which an earlier batch has as well"):
+        text = _two_batches_with_one_iri("^https://example[.]org/author/[12]$", second)
+    assert text == "".join(f"<{iri}> <http://example.org/p> <{iri}> .\n" for iri in second)
 
 
 def test_per_batch_validation_equals_whole_graph_validation(tmp_path):

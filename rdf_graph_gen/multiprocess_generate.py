@@ -8,22 +8,28 @@ regardless of the number of processes. Optionally, each batch is validated right
 worker process), which keeps validation as scalable as generation: each entity is checked in its own batch, and
 an entity of another batch is taken to have the classes it is generated with and to conform to its shape, which
 its own batch checks (see validate_generated). The statistics of the graph's structure (see graph_statistics) are
-computed per batch in the same way, and combined: the components that links between batches join are merged.
+computed per batch in the same way, and combined: the components that links between batches join are merged. An
+IRI that a batch generates from its constraints (sh:pattern) can be one that another batch generates as well: the
+main process, which writes the batches in batch order, replaces it with a new one (see UniqueIris).
 """
 import hashlib
 import multiprocessing as mp
 import os
+import random
+import re
+import warnings
 from collections import deque
 from itertools import islice
 
 import rdflib
-from rdflib import Graph
+from rdflib import Graph, URIRef
 
 from rdf_graph_gen import __version__
 
 from rdf_graph_gen.graph_statistics import StatisticsAccumulator, graph_statistics
 from rdf_graph_gen.rdf_graph_generator import DEFAULT_BASE_IRI, checked_base_iri, generate_batch
 from rdf_graph_gen.shacl_mapping_generator import generate_dictionary_from_shapes_graph
+from rdf_graph_gen.value_generators import generate_iri
 
 REPOSITORY_URL = "https://github.com/etnc/RDFGraphGen"
 
@@ -67,8 +73,8 @@ def _init_worker(shapes_graph, dictionary, seed, validate, collect_report, prove
 
 def _generate_batch(batch_index, size):
     """
-    Generate one batch; return its text in the output format, its validation results (if requested) and the
-    statistics of its structure.
+    Generate one batch; return its text in the output format, its validation results (if requested), the
+    statistics of its structure and its IRIs generated from constraints (see _with_placeholders).
     """
     state = _worker_state
     graph = generate_batch(state["shapes_graph"], state["dictionary"], size, batch_index, state["seed"],
@@ -83,7 +89,83 @@ def _generate_batch(batch_index, size):
         report_text = summary.report_graph.serialize(format="nt") if state["collect_report"] else None
         summary.report_graph = None  # keep what is sent back to the main process small
         validation = (summary, report_text)
-    return serialize_batch(graph, state["output_format"]), validation, statistics
+    # with several batches, the IRIs generated from constraints are made unique in the main process (see UniqueIris)
+    iris = _with_placeholders(graph) if state["batches"] > 1 else None
+    return serialize_batch(graph, state["output_format"]), validation, statistics, iris
+
+
+# A batch writes an IRI that it generated from its constraints as this prefix followed by the IRI, a placeholder that
+# the main process replaces (see UniqueIris): no prefix of the output covers it, so it is always written in full
+PLACEHOLDER = "urn:x-rdfgraphgen:"
+_PLACEHOLDERS = re.compile(r"<urn:x-rdfgraphgen:([^>]*)>")
+
+
+def _with_placeholders(graph):
+    """
+    Replace the IRIs that a batch generated from their constraints (see GeneratedGraph.iri_forms) with placeholders
+    (see PLACEHOLDER) in the batch. Returns (forms, iris) for UniqueIris: the constraints (see _iri_form), and the
+    number of the constraints in forms of each IRI; None if the batch has no such IRI.
+    """
+    forms, iris = {}, {}
+    for iri, form in graph.iri_forms.items():
+        if (iri, None, None) not in graph and (None, None, iri) not in graph:
+            continue  # removed with a failed attempt (see _remove_nodes_since)
+        iris[str(iri)] = forms.setdefault(form, len(forms))
+        placeholder = URIRef(PLACEHOLDER + str(iri))
+        for triple in list(graph.triples((iri, None, None))):
+            graph.remove(triple)
+            graph.add((placeholder, triple[1], triple[2]))
+        for triple in list(graph.triples((None, None, iri))):
+            graph.remove(triple)
+            graph.add((triple[0], triple[1], placeholder))
+    return (list(forms), iris) if iris else None
+
+
+class UniqueIris:
+    """
+    Makes the IRIs that the batches generate from their constraints (sh:pattern, sh:minLength, sh:maxLength) unique
+    in the whole graph. A batch avoids only its own IRIs, so two batches can generate the same IRI, which would make
+    two of their entities one (e.g. an author with the names and birth dates of two, or two speakers with the same
+    ORCID). The batches are resolved in batch order: an IRI that an earlier batch has is replaced with a new one with
+    the same constraints, drawn with a seed made of the seed and the batch index, so that the output still does not
+    depend on the number of processes. The new IRI satisfies the same constraints as the old one, so the validation
+    and the statistics of the batch stay the same. Memory: the IRIs generated from constraints so far.
+    """
+
+    def __init__(self, seed, base_iri):
+        self.seed, self.base_iri = seed, base_iri
+        self._iris = set()
+
+    def resolve(self, batch_index, text, validation, iris):
+        """
+        The text of a batch with the IRIs of its placeholders, and its validation (summary, report in N-Triples or
+        None), or None, with the same IRIs in the report. iris: what _with_placeholders returned for the batch.
+        """
+        forms, own = iris
+        replaced = {}
+        state = random.getstate()  # (with one process, the batches are generated in this process)
+        if self.seed is not None:
+            random.seed(f"{self.seed}/{batch_index}/iris")
+        try:
+            for iri in sorted(own):
+                if iri in self._iris:
+                    patterns, min_length, max_length = forms[own[iri]]
+                    new = generate_iri(patterns, min_length, max_length, self.base_iri,
+                                       lambda candidate: str(candidate) not in self._iris and str(candidate) not in own)
+                    if new is None:
+                        warnings.warn(f"No new IRI with the pattern(s) {list(patterns)} and a length from {min_length} "
+                                      f"to {max_length} was found for {iri}, which an earlier batch has as well, so "
+                                      f"entities of both batches have it.", stacklevel=2)
+                    else:
+                        replaced[iri] = iri = str(new)
+                self._iris.add(iri)
+        finally:
+            random.setstate(state)
+        text = _PLACEHOLDERS.sub(lambda match: f"<{replaced.get(match.group(1), match.group(1))}>", text)
+        if validation is not None and validation[1] and replaced:
+            old = re.compile("|".join(re.escape(f"<{iri}>") for iri in replaced))
+            validation = (validation[0], old.sub(lambda match: f"<{replaced[match.group(0)[1:-1]]}>", validation[1]))
+        return text, validation
 
 
 class MultiprocessGenerator:
@@ -145,9 +227,12 @@ class MultiprocessGenerator:
             accumulator = ValidationAccumulator(collect_report=self.collect_report)
 
         statistics = StatisticsAccumulator()
+        unique_iris = UniqueIris(self.seed, self.base_iri)
         with open(self.output_file, "w", encoding="utf-8") as output:
             output.write(self.header())
-            for text, validation, batch_statistics in self._batch_results():
+            for batch_index, (text, validation, batch_statistics, iris) in enumerate(self._batch_results(), 1):
+                if iris is not None:
+                    text, validation = unique_iris.resolve(batch_index, text, validation, iris)
                 output.write(text)
                 if accumulator is not None:
                     accumulator.add(*validation)
