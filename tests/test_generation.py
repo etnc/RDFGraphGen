@@ -441,6 +441,28 @@ def test_every_instance_of_a_class_is_used():
         assert len(set(graph.subjects(RDF.type, URIRef("http://example.org/" + cls)))) >= 1
 
 
+def test_the_entities_of_a_shape_that_is_a_class_are_its_instances():
+    # a shape typed with rdfs:Class or a subclass of it targets its instances (an implicit class target), so its
+    # entities are typed with it, or no target would select them; an owl:Class is not an rdfs:Class unless the shapes
+    # say so, and a blank node is no class that the data can name
+    shapes = parse_turtle("""
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .
+        ex:Person a rdfs:Class, sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+        ex:Kind rdfs:subClassOf ex:Category . ex:Category rdfs:subClassOf rdfs:Class .
+        ex:Event a ex:Kind ; sh:property [ sh:path ex:date ; sh:minCount 1 ] .
+        ex:Place a owl:Class, sh:NodeShape ; sh:property [ sh:path ex:city ; sh:minCount 1 ] .
+        [ a rdfs:Class, sh:NodeShape ; sh:property [ sh:path ex:code ; sh:minCount 1 ] ] .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    for predicate, cls in (("name", "Person"), ("date", "Event")):
+        entities = set(graph.subjects(URIRef("http://example.org/" + predicate), None))
+        assert len(entities) == 10
+        assert all((entity, RDF.type, URIRef("http://example.org/" + cls)) in graph for entity in entities)
+    for predicate in ("city", "code"):
+        entities = set(graph.subjects(URIRef("http://example.org/" + predicate), None))
+        assert len(entities) == 10 and not any((entity, RDF.type, None) in graph for entity in entities)
+
+
 @pytest.mark.parametrize("schema", ["http://schema.org/", "https://schema.org/"])
 def test_person_heuristics_also_apply_to_shapes_with_sh_class(schema):
     # Shapes used via sh:node typically declare their class with sh:class instead of sh:targetClass; schema.org terms

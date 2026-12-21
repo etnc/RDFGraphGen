@@ -388,6 +388,14 @@ CASES = [
             sh:property [ sh:path ex:author ; sh:node ex:T ; sh:class ex:Person ; sh:minCount 1 ] .
             ex:T a sh:NodeShape ; sh:property [ sh:path ex:t ; sh:minCount 1 ] .
             ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),
+    # a shape that is also a class targets its instances (an implicit class target)
+    case("class-on-property-with-a-shape-that-is-the-class", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:author ; sh:class ex:Person ; sh:minCount 1 ] .
+            ex:Person a rdfs:Class, sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),
+    case("class-on-property-with-a-shape-typed-with-a-subclass-of-rdfs-class", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:author ; sh:class ex:Person ; sh:minCount 1 ] .
+            ex:Kind rdfs:subClassOf rdfs:Class .
+            ex:Person a ex:Kind ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),
     case("class-of-a-node-shape-with-a-shape-for-the-class", """ex:S a sh:NodeShape ; sh:class ex:Person ;
             sh:property [ sh:path ex:p ; sh:minCount 1 ] .
             ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),

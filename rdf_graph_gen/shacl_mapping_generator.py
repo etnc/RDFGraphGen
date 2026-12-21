@@ -3,7 +3,7 @@ import warnings
 from datetime import date, timedelta
 from decimal import Decimal
 
-from rdflib import SH, RDF, XSD, BNode, URIRef, Namespace, Literal
+from rdflib import SH, RDF, RDFS, XSD, BNode, URIRef, Namespace, Literal
 
 SCH = Namespace("http://schema.org/")
 
@@ -322,6 +322,17 @@ def find_node_shapes(shapes_graph):
     shapes |= {o for o in shapes_graph.objects(None, SH.node) if isinstance(o, (URIRef, BNode))}
     node_shapes |= {s for s in shapes if (s, SH.path, None) not in shapes_graph}
     return node_shapes
+
+
+def is_implicit_class_target(shape, shapes_graph):
+    """
+    Whether a shape is also a class, which makes it a target class of itself (an implicit class target, SHACL section
+    2.1.3.3): it is an IRI typed in the shapes graph with rdfs:Class or one of its subclasses (rdfs:subClassOf).
+    """
+    if not isinstance(shape, URIRef):
+        return False
+    classes = set(shapes_graph.transitive_subjects(RDFS.subClassOf, RDFS.Class))  # (with rdfs:Class itself)
+    return any(t in classes for t in shapes_graph.objects(shape, RDF.type))
 
 
 # The parameters whose values are shapes that another shape uses, either for its property shapes or for the values of a
@@ -794,6 +805,9 @@ def generate_dictionary_from_shapes_graph(shapes_graph):
     for n in node_shapes:
         # Convert the shape into a dictionary
         d = shape_to_dictionary(n, shapes_graph, [])
+        # a shape that is also a class targets its instances, as with sh:targetClass, so its entities are instances
+        if is_implicit_class_target(n, shapes_graph) and n not in parameter_values(d, SH.targetClass):
+            add_parameter_value(d, SH.targetClass, n)
 
         # Add the dictionary to the main dictionary with the node shape URI as the key
         dictionary[n] = d
