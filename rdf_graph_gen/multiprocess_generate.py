@@ -8,7 +8,7 @@ regardless of the number of processes. Optionally, each batch is validated right
 worker process), which keeps validation as scalable as generation: each entity is checked in its own batch, and
 an entity of another batch is taken to have the classes it is generated with and to conform to its shape, which
 its own batch checks (see validate_generated). The statistics of the graph's structure (see graph_statistics) are
-computed per batch, and added up.
+computed per batch in the same way, and combined: the components that links between batches join are merged.
 """
 import hashlib
 import multiprocessing as mp
@@ -21,7 +21,7 @@ from rdflib import Graph
 
 from rdf_graph_gen import __version__
 
-from rdf_graph_gen.graph_statistics import GraphStatistics, graph_statistics
+from rdf_graph_gen.graph_statistics import StatisticsAccumulator, graph_statistics
 from rdf_graph_gen.rdf_graph_generator import DEFAULT_BASE_IRI, checked_base_iri, generate_batch
 from rdf_graph_gen.shacl_mapping_generator import generate_dictionary_from_shapes_graph
 
@@ -144,7 +144,7 @@ class MultiprocessGenerator:
             from rdf_graph_gen.validation import ValidationAccumulator
             accumulator = ValidationAccumulator(collect_report=self.collect_report)
 
-        statistics = GraphStatistics()
+        statistics = StatisticsAccumulator()
         with open(self.output_file, "w", encoding="utf-8") as output:
             output.write(self.header())
             for text, validation, batch_statistics in self._batch_results():
@@ -152,7 +152,7 @@ class MultiprocessGenerator:
                 if accumulator is not None:
                     accumulator.add(*validation)
                 statistics.add(batch_statistics)
-        self.statistics = statistics
+        self.statistics = statistics.summary()
         return accumulator.summary() if accumulator is not None else None
 
     def header(self):

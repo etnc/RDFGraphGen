@@ -145,8 +145,8 @@ def validate_generated(shapes_graph, data_graph, use_provenance=True, declared_t
     if others:
         checked_graph = Graph()
         checked_graph += data_graph
-        for entity, (_, classes) in others.items():
-            for cls in classes:
+        for entity, target in others.items():
+            for cls in target.classes:
                 checked_graph.add((entity, RDF.type, cls))
         declared_nodes = declared_nodes - set(others)
 
@@ -233,9 +233,9 @@ def build_validation_shapes(shapes_graph, data_graph, use_provenance=True, decla
     # The other batches of a generated graph take the entities of this batch that they can link to (with reuse) to
     # have the classes that they are generated with (see validate_generated): a shape checks that they have them
     by_classes = defaultdict(set)
-    for entity, (_, classes) in getattr(data_graph, "linkable_entities", {}).items():
-        if classes:
-            by_classes[classes].add(entity)
+    for entity, target in getattr(data_graph, "linkable_entities", {}).items():
+        if target.classes:
+            by_classes[target.classes].add(entity)
     for classes, nodes in by_classes.items():
         check = BNode()
         validation_shapes.add((check, RDF.type, SH.NodeShape))
@@ -249,7 +249,8 @@ def build_validation_shapes(shapes_graph, data_graph, use_provenance=True, decla
 def _entities_of_other_batches(data_graph):
     """
     For a batch of a generated graph (a GeneratedGraph): the entities of other batches that reuse made values in it
-    (see linked_entities), each with the shape and the classes that it is generated with. Empty for other graphs.
+    (see linked_entities), each with its LinkTarget (its shape and the classes that it is generated with). Empty for
+    other graphs.
     """
     linked = getattr(data_graph, "linked_entities", None)
     if not linked:
@@ -275,7 +276,7 @@ def _results_from_other_batches(report_graph, validation_shapes, others):
             if report_graph.value(result, SH.sourceConstraintComponent) != SH.NodeConstraintComponent:
                 verdict = False
             elif value in others and set(validation_shapes.objects(report_graph.value(result, SH.sourceShape),
-                                                                   SH.node)) == {others[value][0]}:
+                                                                   SH.node)) == {others[value].shape}:
                 verdict = True
             else:
                 details = [caused_by_others(detail) for detail in report_graph.objects(result, SH.detail)]

@@ -12,7 +12,7 @@ from rdflib import RDF, SH, Graph, Literal, URIRef
 from support import NS, PREFIXES, assert_conforms, load_shapes, named, names, numbered
 
 from rdf_graph_gen.multiprocess_generate import MultiprocessGenerator
-from rdf_graph_gen.rdf_graph_generator import GeneratedGraph, generate_batch, generate_graph
+from rdf_graph_gen.rdf_graph_generator import GeneratedGraph, LinkTarget, generate_batch, generate_graph
 from rdf_graph_gen.script import EXIT_ERROR, EXIT_OK, main
 from rdf_graph_gen.shacl_mapping_generator import generate_dictionary_from_shapes_graph
 from rdf_graph_gen.validation import validate_generated
@@ -368,7 +368,7 @@ def test_a_result_for_an_entity_of_another_batch_that_is_not_about_its_missing_d
     graph.add((review, RDF.type, URIRef(EX + "Review")))
     graph.add((review, URIRef(EX + "subject"), person))
     graph.entity_shapes += [(book_1, URIRef(EX + "BookShape")), (review, URIRef(EX + "ReviewShape"))]
-    graph.linked_entities[person] = (URIRef(EX + "PersonShape"), ())
+    graph.linked_entities[person] = LinkTarget(URIRef(EX + "PersonShape"), 9, ())
     summary = validate_generated(shapes, graph)
     assert not summary.conforms
     assert summary.results_by_constraint == Counter({expected: 1})

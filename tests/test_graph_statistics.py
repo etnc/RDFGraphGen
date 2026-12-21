@@ -1,11 +1,11 @@
 """Tests of the statistics of a generated graph's structure: nodes, links, connected components, average degree."""
-from rdflib import Graph
+from rdflib import Graph, Literal, URIRef
 
-from support import REPO_ROOT, load_shapes, parse_turtle
+from support import NS, REPO_ROOT, load_shapes, parse_turtle
 
-from rdf_graph_gen.graph_statistics import GraphStatistics, graph_statistics
+from rdf_graph_gen.graph_statistics import GraphStatistics, StatisticsAccumulator, graph_statistics
 from rdf_graph_gen.multiprocess_generate import MultiprocessGenerator
-from rdf_graph_gen.rdf_graph_generator import generate_graph
+from rdf_graph_gen.rdf_graph_generator import GeneratedGraph, LinkTarget, generate_graph
 
 THREE_COMPLEX = str(REPO_ROOT / "experiment_suite" / "shape-three-complex.ttl")
 
@@ -84,3 +84,58 @@ def test_the_statistics_of_the_output_file(tmp_path):
     assert statistics[0] == statistics[1]
     assert statistics[0] == graph_statistics(Graph().parse(output))
     assert statistics[0].components == 40
+
+
+def test_the_statistics_of_batches_that_link_to_each_other(tmp_path):
+    # with reuse, the persons of a batch can have the addresses and dates of other batches (populations): a link
+    # counts once, an entity is one node, and the components that the links join are merged across the batches
+    output = tmp_path / "out.ttl"
+    statistics = []
+    for processes in (1, 2):
+        generator = MultiprocessGenerator(THREE_COMPLEX, str(output), 40, 7, processes=processes, seed=11, reuse=1)
+        generator.generate()
+        statistics.append(generator.statistics)
+    assert statistics[0] == statistics[1] == graph_statistics(Graph().parse(output))
+    # a batch has 7 entities of each of the 3 shapes, and the largest component has more
+    assert (statistics[0].nodes, statistics[0].largest_component) == (120, 22)
+
+
+def test_an_entity_with_triples_only_in_other_batches_is_a_node():
+    # Person_1 and Person_3 are entities of the first batch without triples there (e.g. of a shape without properties,
+    # generated without links to their shape): they are nodes because the other batches have triples with them, and
+    # Person_1 joins the components of the books
+    ex = "http://example.org/"
+    person_shape, book_shape = URIRef(ex + "PersonShape"), URIRef(ex + "BookShape")
+    author, name = URIRef(ex + "author"), URIRef(ex + "name")
+    person_1, person_2, person_3, book_2, book_3 = (URIRef(NS + local) for local in
+                                                    ("Person_1", "Person_2", "Person_3", "Book_2", "Book_3"))
+    persons = {person_1: LinkTarget(person_shape, 1, ()), person_2: LinkTarget(person_shape, 2, ()),
+               person_3: LinkTarget(person_shape, 3, ())}
+    batches = [GeneratedGraph() for _ in range(3)]
+    batches[0].entity_shapes += [(person_1, person_shape), (person_3, person_shape)]
+    batches[0].linkable_entities.update({person: persons[person] for person in (person_1, person_3)})
+    batches[1].entity_shapes += [(book_2, book_shape), (person_2, person_shape)]
+    batches[1].linkable_entities[person_2] = persons[person_2]
+    batches[1].linked_entities[person_1] = persons[person_1]
+    batches[1].add((book_2, author, person_1))
+    batches[1].add((person_2, name, Literal("Ann")))
+    batches[2].entity_shapes.append((book_3, book_shape))
+    batches[2].linked_entities.update(persons)
+    batches[2].add((book_3, author, person_1))
+    batches[2].add((book_3, author, person_2))
+    batches[2].add((URIRef(ex + "aConstant"), author, person_3))  # not a node: no link
+    # on its own, the third batch has one node, linked to entities of other batches
+    assert graph_statistics(batches[2]) == GraphStatistics(triples=3, nodes=1, links=2, components=1,
+                                                           largest_component=1)
+    whole = GeneratedGraph()
+    for batch in batches:
+        whole += batch
+        whole.entity_shapes += batch.entity_shapes
+    expected = GraphStatistics(triples=5, nodes=5, links=3, components=2, largest_component=4)
+    assert graph_statistics(whole) == expected
+    for order in (batches, batches[::-1]):
+        accumulator = StatisticsAccumulator()
+        for batch in order:
+            accumulator.add(graph_statistics(batch))
+        assert accumulator.summary() == expected
+        assert accumulator.summary() == expected  # (summary does not change the accumulator)

@@ -2,7 +2,7 @@ import random
 import re
 import unicodedata
 import warnings
-from collections import Counter
+from collections import Counter, namedtuple
 from copy import deepcopy
 from urllib.parse import unquote
 from rdflib import Graph, BNode, Literal
@@ -850,6 +850,10 @@ def _nested_name(shape_name, class_shapes, shape_dictionary):
     return _usable_name(_class_name(shape_dictionary))
 
 
+# An entity that links can go to with reuse (an entity of a top-level shape or a population, see NamingPlan): its
+# shape, its index (from 1 to the scale factor) and the classes it is generated with
+LinkTarget = namedtuple("LinkTarget", "shape index classes")
+
 # Reuse (reuse=P) in a generation run (see generate_rdf_graphs_from_dictionary): the probability that a value of a
 # property is an existing entity, the naming plan, the number of entities of each top-level shape and population in
 # all batches (total), and the base IRI. Outside a run, the probability is 0.
@@ -901,7 +905,7 @@ def _linked_entity(result, node, key, property_dictionary, properties, classes, 
         return None
     entity = plan.iri(shape, index, state["base_iri"])
     if isinstance(result, GeneratedGraph):
-        result.linked_entities[entity] = (shape, plan.classes(shape))
+        result.linked_entities[entity] = LinkTarget(shape, index, plan.classes(shape))
     return entity
 
 
@@ -1004,10 +1008,10 @@ class GeneratedGraph(Graph):
     from. The data links an entity to its shape with sh:description, except where that would break the shape (a
     closed shape, see _link_to_shape) or the shape is a blank node (see generate_rdf_graphs_from_dictionary);
     validation of the generated graph uses entity_shapes, so that every entity is validated against its shape.
-    linked_entities: for every entity that reuse made a value of a property (see _linked_entity), its shape and the
-    classes it is generated with; it can be an entity of another batch (see rdf_graph_gen.validation).
+    linked_entities: for every entity that reuse made a value of a property (see _linked_entity), its LinkTarget; it
+    can be an entity of another batch (see rdf_graph_gen.validation and rdf_graph_gen.graph_statistics).
     linkable_entities: with reuse and several batches, the same for every entity of this batch that other batches can
-    link to; validation checks that it has these classes, which the other batches take it to have.
+    link to; validation checks that it has its classes, which the other batches take it to have.
     """
     def __init__(self, *args, provenance=True, base_iri=DEFAULT_BASE_IRI, close=False, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1661,7 +1665,7 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
                 dictionary_to_rdf_graph(dictionary[key], key, result_graph, None, dictionary, [], None, batchID,
                                         iri=iri)
                 if reuse and batches > 1 and key in plan.link_targets and iri is not None:
-                    result_graph.linkable_entities[iri] = (key, plan.classes(key))
+                    result_graph.linkable_entities[iri] = LinkTarget(key, first_index + i + 1, plan.classes(key))
     finally:
         _NESTED_NAMES.update(names=None, offsets={}, batch=1, batches=1, numbers={})
         _REUSE.update(probability=0.0, plan=None, total=0, base_iri=None)
