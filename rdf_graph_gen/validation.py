@@ -125,6 +125,12 @@ def validate_generated(shapes_graph, data_graph, use_provenance=True, declared_t
     generated graph is validated batch by batch: the constant nodes selected by sh:targetNode are the same in
     every batch, so they are checked only once.
 
+    A batch of a generated graph (generated with reuse) can have entities of other batches as values. These are
+    checked in their own batches, where their data is: here, they get the classes that they are generated with
+    (in a copy of the data), and the results that come from their missing data are dropped (see
+    _results_from_other_batches). A result of an entity of this batch that comes only from an entity of another
+    batch that does not conform is therefore not reported here; that entity's own results are, in its batch.
+
     Returns a ValidationSummary. Raises ValidatorUnavailableError if pySHACL is not installed.
     """
     ensure_validator_available()
@@ -133,8 +139,23 @@ def validate_generated(shapes_graph, data_graph, use_provenance=True, declared_t
     validation_shapes, provenance_nodes, declared_nodes = build_validation_shapes(
         shapes_graph, data_graph, use_provenance, declared_target_nodes)
 
-    conforms, report_graph, _ = validate(data_graph, shacl_graph=validation_shapes, inference="none",
+    others = _entities_of_other_batches(data_graph)
+    checked_graph = data_graph
+    if others:
+        checked_graph = Graph()
+        checked_graph += data_graph
+        for entity, (_, classes) in others.items():
+            for cls in classes:
+                checked_graph.add((entity, RDF.type, cls))
+        declared_nodes = declared_nodes - set(others)
+
+    conforms, report_graph, _ = validate(checked_graph, shacl_graph=validation_shapes, inference="none",
                                          abort_on_first=False, allow_infos=False, allow_warnings=False)
+
+    if others:
+        dropped = _results_from_other_batches(report_graph, validation_shapes, others)
+        conforms = not set(report_graph.objects(None, SH.result)) - dropped
+        report_graph = _report_without(report_graph, dropped, conforms)
 
     namespaces = shapes_graph.namespace_manager
     results = []
@@ -210,10 +231,75 @@ def build_validation_shapes(shapes_graph, data_graph, use_provenance=True, decla
     return validation_shapes, provenance_nodes, declared_nodes
 
 
+def _entities_of_other_batches(data_graph):
+    """
+    For a batch of a generated graph (a GeneratedGraph): the entities of other batches that reuse made values in it
+    (see linked_entities), each with the shape and the classes that it is generated with. Empty for other graphs.
+    """
+    linked = getattr(data_graph, "linked_entities", None)
+    if not linked:
+        return {}
+    own = {entity for entity, _ in data_graph.entity_shapes}
+    return {entity: record for entity, record in linked.items() if entity not in own}
+
+
+def _results_from_other_batches(report_graph, validation_shapes, others):
+    """
+    The validation results that come only from the missing data of entities of other batches (others, see
+    _entities_of_other_batches): the results of the report about such an entity (its focus node), and the sh:node
+    results, also those nested via sh:detail, that such an entity causes. These are the sh:node results for such a
+    value whose shape (that of sh:node in their source shape) is the one it is generated from (it is checked against
+    that shape in its own batch), and those whose nested results (the reasons why the value does not conform, e.g.
+    that its own value is such an entity) are all of this kind.
+    """
+    caused = {}
+
+    def caused_by_others(result):
+        if result not in caused:
+            value = report_graph.value(result, SH.value)
+            if report_graph.value(result, SH.sourceConstraintComponent) != SH.NodeConstraintComponent:
+                verdict = False
+            elif value in others and set(validation_shapes.objects(report_graph.value(result, SH.sourceShape),
+                                                                   SH.node)) == {others[value][0]}:
+                verdict = True
+            else:
+                details = [caused_by_others(detail) for detail in report_graph.objects(result, SH.detail)]
+                verdict = bool(details) and all(details)
+            caused[result] = verdict
+        return caused[result]
+
+    dropped = set()
+    for result in report_graph.objects(None, SH.result):
+        if caused_by_others(result) or report_graph.value(result, SH.focusNode) in others:
+            dropped.add(result)
+    return dropped | {result for result, verdict in caused.items() if verdict}
+
+
+def _report_without(report_graph, dropped, conforms):
+    """A copy of a validation report without the results in dropped (also where they are nested), with sh:conforms."""
+    report = Graph()
+    for prefix, namespace in report_graph.namespaces():
+        report.bind(prefix, namespace)
+    roots = set(report_graph.subjects(RDF.type, SH.ValidationReport))
+    pending, copied = list(roots), set(roots)
+    while pending:
+        node = pending.pop()
+        for predicate, value in report_graph.predicate_objects(node):
+            if value in dropped or (node in roots and predicate == SH.conforms):
+                continue
+            report.add((node, predicate, value))
+            if isinstance(value, BNode) and value not in copied:
+                copied.add(value)
+                pending.append(value)
+    for root in roots:
+        report.add((root, SH.conforms, Literal(conforms)))
+    return report
+
+
 class ValidationAccumulator:
     """
-    Combines the summaries of separately validated, disjoint parts of a graph (e.g. the batches of a generation
-    run) into one summary, and optionally their reports into one SHACL validation report.
+    Combines the summaries of separately validated parts of a graph, each with its own focus nodes (e.g. the batches
+    of a generation run), into one summary, and optionally their reports into one SHACL validation report.
     """
 
     def __init__(self, collect_report=False):

@@ -4,14 +4,17 @@ the graph instead of a new one. The shapes used this way get populations, with I
 the indices 1 to the scale factor like those of the entities of the top-level shapes, so that every batch knows them;
 the links go to these entities. Other entities of these shapes have the indices after them.
 """
+from collections import Counter
+
 import pytest
-from rdflib import Graph, URIRef
+from rdflib import RDF, SH, Graph, Literal, URIRef
 
 from support import NS, PREFIXES, assert_conforms, load_shapes, named, names, numbered
 
 from rdf_graph_gen.multiprocess_generate import MultiprocessGenerator
-from rdf_graph_gen.rdf_graph_generator import generate_graph
+from rdf_graph_gen.rdf_graph_generator import GeneratedGraph, generate_batch, generate_graph
 from rdf_graph_gen.script import EXIT_ERROR, EXIT_OK, main
+from rdf_graph_gen.shacl_mapping_generator import generate_dictionary_from_shapes_graph
 from rdf_graph_gen.validation import validate_generated
 
 EX = "http://example.org/"
@@ -225,3 +228,138 @@ def test_the_header_records_reuse(tmp_path):
                for reuse in (0, 0.5)]
     assert "--reuse" not in headers[0]
     assert "Reuse (--reuse): 0.5" in headers[1]
+
+
+# Conferences at venues, which have a name and an address, with an organizer, a person of the top-level shape of the
+# class: with reuse, the venues, the addresses and the organizers can be entities of other batches
+EVENTS = """
+    ex:ConferenceShape a sh:NodeShape ; sh:targetClass ex:Conference ;
+        sh:property [ sh:path ex:location ; sh:node ex:VenueShape ; sh:minCount 1 ; sh:maxCount 1 ] ;
+        sh:property [ sh:path ex:organizer ; sh:class ex:Person ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] .
+    ex:VenueShape a sh:NodeShape ;
+        sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] ;
+        sh:property [ sh:path ex:address ; sh:node ex:AddressShape ; sh:minCount 1 ; sh:maxCount 1 ] .
+    ex:AddressShape a sh:NodeShape ;
+        sh:property [ sh:path ex:city ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] .
+    ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;
+        sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] .
+"""
+
+
+def batches(shapes, size, count):
+    """The batches of a graph with reuse 1 (seed 1): count batches of size entities per top-level shape."""
+    dictionary = generate_dictionary_from_shapes_graph(shapes)
+    return [generate_batch(shapes, dictionary, size, index, seed=1, reuse=1, batches=count, total=size * count)
+            for index in range(1, count + 1)]
+
+
+def own(batch):
+    return {entity for entity, _ in batch.entity_shapes}
+
+
+def chains(batch):
+    """(conference, venue, address): a venue of the batch, the location of a conference, with an address of another."""
+    entities = own(batch)
+    return [(conference, venue, address)
+            for conference, venue in batch.subject_objects(URIRef(EX + "location")) if venue in entities
+            for address in batch.objects(venue, URIRef(EX + "address")) if address not in entities]
+
+
+def whole(graphs):
+    graph = Graph()
+    for batch in graphs:
+        graph += batch
+    return graph
+
+
+def test_a_batch_is_validated_with_the_entities_of_other_batches_that_it_links_to():
+    shapes = load_shapes(EVENTS)
+    graphs = batches(shapes, 2, 3)
+    # the batches link to organizers (sh:class), venues and addresses (sh:node) of other batches, also through a
+    # venue of the batch: an address of another batch makes it not conform, and so the conference, unless the address
+    # is known to conform to its shape (it is checked in its own batch)
+    others = {str(entity)[len(NS):].split("_")[0] for batch in graphs for entity in batch.linked_entities
+              if entity not in own(batch)}
+    assert others == {"Person", "Venue", "Address"}
+    assert any(chains(batch) for batch in graphs)
+    summaries = [validate_generated(shapes, batch) for batch in graphs]
+    for summary in summaries:
+        assert_conforms(summary)
+        assert set(summary.report_graph.objects(None, SH.conforms)) == {Literal(True)}
+        assert not set(summary.report_graph.objects(None, SH.result))
+    summary = validate_generated(shapes, whole(graphs))
+    assert_conforms(summary)
+    # each batch checks its own entities: the entities of other batches are not focus nodes, although they have
+    # their classes (ex:Person is a target class)
+    assert sum(batch.focus_nodes for batch in summaries) == summary.focus_nodes == 24
+    assert sum(batch.declared_focus_nodes for batch in summaries) == summary.declared_focus_nodes == 12
+
+
+def test_a_batch_shows_the_results_of_its_entities_that_do_not_conform():
+    shapes = load_shapes(EVENTS)
+    graphs = batches(shapes, 2, 3)
+    # a venue that has an address of another batch, and is the location of a conference of its batch, has no name
+    (index, (conference, venue, _)), = [(index, chain) for index, batch in enumerate(graphs) for chain in chains(batch)]
+    graphs[index].remove((venue, URIRef(EX + "name"), None))
+    # an address of one batch, which venues of other batches have, has no city
+    batch, address = next((batch, address) for batch in graphs for address in own(batch)
+                          if (None, URIRef(EX + "address"), address) in whole(graphs) - batch)
+    batch.remove((address, URIRef(EX + "city"), None))
+    summaries = [validate_generated(shapes, batch) for batch in graphs]
+    summary = validate_generated(shapes, whole(graphs))
+    assert not summary.conforms and not all(batch.conforms for batch in summaries)
+    # the results of the entities that do not conform are the same; those that only come from an entity of another
+    # batch (the venues of other batches with the address, and their conferences) are shown in its batch only
+    results = Counter()
+    for batch in summaries:
+        results.update(batch.results_by_constraint - batch.propagated_results)
+    assert results == summary.results_by_constraint - summary.propagated_results == Counter(
+        {("sh:minCount", "ex:name"): 1, ("sh:minCount", "ex:city"): 1})
+    assert sum(batch.root_cause_focus_nodes for batch in summaries) == summary.root_cause_focus_nodes == 2
+    # the result of the conference gives the name of its venue as the reason, not its address of another batch
+    report = summaries[index].report_graph
+    result, = [result for result in report.objects(None, SH.result) if report.value(result, SH.focusNode) == conference]
+    assert [report.value(detail, SH.resultPath) for detail in report.objects(result, SH.detail)] == [URIRef(EX + "name")]
+
+
+# Reviews of books by their authors, who must be writers
+REVIEWS = """
+    ex:ReviewShape a sh:NodeShape ; sh:targetClass ex:Review ;
+        sh:property [ sh:path ex:subject ; sh:node ex:WriterShape ; sh:minCount 1 ] .
+    ex:WriterShape a sh:NodeShape {writer} .
+"""
+
+
+@pytest.mark.parametrize("author, writer, expected", [
+    # the person is checked against its shape in its batch, but not against that of the writers, which needs an award
+    ("", "; sh:property [ sh:path ex:award ; sh:minCount 1 ]", ("sh:node", "ex:subject")),
+    # the authors must be one given entity, which the person is not
+    ("; sh:in ( ex:someone )", "", ("sh:in", "ex:author")),
+], ids=["another-shape", "another-constraint"])
+def test_a_result_for_an_entity_of_another_batch_that_is_not_about_its_missing_data_is_kept(author, writer, expected):
+    shapes = load_shapes(book(author=author) + REVIEWS.format(writer=writer))
+    # a batch with a book and a review of its author, a person of another batch
+    graph = GeneratedGraph()
+    book_1, review, person = (URIRef(NS + name) for name in ("Book_1", "Review_1", "Person_9"))
+    graph.add((book_1, RDF.type, URIRef(EX + "Book")))
+    graph.add((book_1, URIRef(EX + "title"), Literal("A book")))
+    graph.add((book_1, URIRef(EX + "author"), person))
+    graph.add((review, RDF.type, URIRef(EX + "Review")))
+    graph.add((review, URIRef(EX + "subject"), person))
+    graph.entity_shapes += [(book_1, URIRef(EX + "BookShape")), (review, URIRef(EX + "ReviewShape"))]
+    graph.linked_entities[person] = (URIRef(EX + "PersonShape"), ())
+    summary = validate_generated(shapes, graph)
+    assert not summary.conforms
+    assert summary.results_by_constraint == Counter({expected: 1})
+
+
+def test_the_validation_of_batches_that_link_to_each_other(tmp_path, capsys):
+    shapes = tmp_path / "shapes.ttl"
+    shapes.write_text(PREFIXES + EVENTS, encoding="utf-8")
+    output, report = tmp_path / "out.ttl", tmp_path / "report.ttl"
+    assert main([str(shapes), str(output), "6", "-b", "2", "-p", "2", "--reuse", "1", "-s", "1", "--validate",
+                 "--report", str(report)]) == EXIT_OK
+    assert "Conformance check: CONFORMS" in capsys.readouterr().out
+    assert not set(Graph().parse(report).objects(None, SH.result))
+    assert main(["validate", str(shapes), str(output)]) == EXIT_OK
+    assert "Conformance check: CONFORMS" in capsys.readouterr().out

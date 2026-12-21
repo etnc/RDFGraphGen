@@ -775,7 +775,7 @@ class NamingPlan:
     def __init__(self, dictionary, top_level):
         self.dictionary = dictionary
         self.top_level = sorted(top_level, key=str)
-        self._link_shapes, self._reverse_properties = {}, {}
+        self._link_shapes, self._reverse_properties, self._classes = {}, {}, {}
         value_shapes = {_reuse_value_shape(prop, dictionary, top_level) for prop in _property_shapes(dictionary)}
         self.populations = sorted((value_shapes - {None}) - set(top_level), key=str)
         self.names = entity_names(set(dictionary) | set(top_level), dictionary)
@@ -797,6 +797,12 @@ class NamingPlan:
         if key not in self._link_shapes:
             self._link_shapes[key] = _reuse_value_shape(property_dictionary, self.dictionary, self.top_level)
         return self._link_shapes[key]
+
+    def classes(self, shape):
+        """The classes of the entities of a shape (combined, see _effective_shape)."""
+        if shape not in self._classes:
+            self._classes[shape] = tuple(_classes(_effective_shape(shape, self.dictionary)))
+        return self._classes[shape]
 
     def reverse_property(self, shape, step):
         """The property with this step of the entities of a shape (combined, see _effective_shape), or None."""
@@ -890,7 +896,12 @@ def _linked_entity(result, node, key, property_dictionary, properties, classes, 
         taken.add(incoming[0])  # the entity that node is a value of (see _counts)
     index = _pick_index(state["total"], {int(str(entity)[len(prefix):]) for entity in taken
                                          if str(entity).startswith(prefix) and str(entity)[len(prefix):].isdigit()})
-    return None if index is None else plan.iri(shape, index, state["base_iri"])
+    if index is None:
+        return None
+    entity = plan.iri(shape, index, state["base_iri"])
+    if isinstance(result, GeneratedGraph):
+        result.linked_entities[entity] = (shape, plan.classes(shape))
+    return entity
 
 
 def _nested_iri(result, name):
@@ -992,10 +1003,13 @@ class GeneratedGraph(Graph):
     from. The data links an entity to its shape with sh:description, except where that would break the shape (a
     closed shape, see _link_to_shape) or the shape is a blank node (see generate_rdf_graphs_from_dictionary);
     validation of the generated graph uses entity_shapes, so that every entity is validated against its shape.
+    linked_entities: for every entity that reuse made a value of a property (see _linked_entity), its shape and the
+    classes it is generated with; it can be an entity of another batch (see rdf_graph_gen.validation).
     """
     def __init__(self, *args, provenance=True, base_iri=DEFAULT_BASE_IRI, close=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.entity_shapes = []
+        self.linked_entities = {}
         # provenance=False: no entity is linked to its shape in the data (the record is still kept)
         self.provenance = provenance
         # close=True: required values are existing entities where possible (see _closure_value)
