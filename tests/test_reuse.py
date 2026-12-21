@@ -343,6 +343,28 @@ def test_a_batch_checks_the_classes_that_other_batches_take_its_entities_to_have
         {(person, SH.ClassConstraintComponent)}
 
 
+@pytest.mark.parametrize("person, others, linked", [
+    # the persons are the shape of the authors themselves, which their own batch checks them against
+    ("; sh:targetObjectsOf ex:author", "", True),
+    # the authors must have an e-mail address: the batch of a person may not have the link that makes it an author,
+    # so it does not check it against that shape, and the authors are new persons
+    ("", """ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ;
+                sh:property [ sh:path ex:email ; sh:minCount 1 ] .""", False),
+    # unless the persons conform to that shape anyway, as a shape of their class or of sh:node
+    ("; sh:targetClass ex:Person", """ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ;
+                sh:targetClass ex:Person ; sh:property [ sh:path ex:email ; sh:minCount 1 ] .""", True),
+    ("; sh:node ex:AuthorShape", """ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ;
+                sh:property [ sh:path ex:email ; sh:minCount 1 ] .""", True),
+], ids=["own-shape", "another-shape", "a-shape-of-the-class", "a-shape-of-sh-node"])
+def test_links_go_only_to_entities_that_their_own_batch_checks_against_the_shapes_of_the_values(person, others, linked):
+    shapes = load_shapes(book(person=person) + others)
+    graphs = batches(shapes, 2, 2)
+    assert bool([entity for batch in graphs for entity in batch.linked_entities]) == linked
+    for batch in graphs:
+        assert_conforms(validate_generated(shapes, batch))
+    assert_conforms(validate_generated(shapes, whole(graphs)))
+
+
 # Reviews of books by their authors, who must be writers
 REVIEWS = """
     ex:ReviewShape a sh:NodeShape ; sh:targetClass ex:Review ;

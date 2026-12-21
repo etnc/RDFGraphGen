@@ -110,6 +110,27 @@ def test_literal_values_through_an_inverse_path_produce_a_warning(constraint):
         parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path [ sh:inversePath ex:p ] ; {constraint} ] .")
 
 
+@pytest.mark.parametrize("path, target", [
+    ("( ex:a ex:b )", "sh:targetObjectsOf ex:a"),
+    ("( ex:a ex:b )", "sh:targetSubjectsOf ex:b"),
+    ("( [ sh:inversePath ex:a ] ex:b )", "sh:targetSubjectsOf ex:a"),
+    ("( ex:a ex:b ex:c )", "sh:targetObjectsOf ex:b"),
+])
+def test_targets_of_the_nodes_in_the_middle_of_a_sequence_path_produce_a_warning(path, target):
+    with pytest.warns(UserWarning, match="goes through nodes that the targets of ex:T select"):
+        parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ] . ex:T a sh:NodeShape ; {target} .")
+
+
+@pytest.mark.parametrize("path, target", [
+    ("( ex:a ex:b )", "sh:targetSubjectsOf ex:a ; sh:targetObjectsOf ex:b"),
+    ("( [ sh:inversePath ex:a ] ex:b )", "sh:targetObjectsOf ex:a"),
+])
+def test_targets_of_the_ends_of_a_sequence_path_produce_no_warning(path, target):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ] . ex:T a sh:NodeShape ; {target} .")
+
+
 @pytest.mark.parametrize("path, text", [
     ("[ sh:alternativePath ( ex:a ex:b ) ]", "ex:a|ex:b"),
     ("[ sh:zeroOrMorePath ex:p ]", "ex:p*"),

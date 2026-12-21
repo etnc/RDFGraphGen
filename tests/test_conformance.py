@@ -403,6 +403,59 @@ CASES = [
             sh:property [ sh:path ex:p ; sh:minCount 1 ] .
             ex:StudentShape a sh:NodeShape ; sh:targetClass ex:Student ; sh:class ex:Person .
             ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),
+    # every subject or object of a predicate conforms to the shapes that target the subjects or objects of it
+    case("objects-of-a-predicate", """ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path ex:author ; sh:minCount 1 ; sh:maxCount 2 ] .
+            ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ;
+            sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ] ."""),
+    case("subjects-of-a-predicate", """ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path ex:review ; sh:minCount 1 ] .
+            ex:ReviewedShape a sh:NodeShape ; sh:targetSubjectsOf ex:review ;
+            sh:property [ sh:path ex:rating ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("subjects-of-a-predicate-in-sh-or", """ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:or ( [ sh:path ex:review ; sh:minCount 1 ] [ sh:path ex:score ; sh:minCount 1 ] ) .
+            ex:ReviewedShape a sh:NodeShape ; sh:targetSubjectsOf ex:review ;
+            sh:property [ sh:path ex:rating ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("subjects-of-rdf-type", """ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .
+            ex:TypedShape a sh:NodeShape ; sh:targetSubjectsOf rdf:type ; sh:property [ sh:path ex:label ; sh:minCount 1 ] ."""),
+    case("objects-of-a-predicate-with-sh-node", """ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path ex:author ; sh:node ex:PersonShape ; sh:minCount 1 ] .
+            ex:PersonShape a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+            ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ; sh:property [ sh:path ex:email ; sh:minCount 1 ] ."""),
+    case("objects-of-a-predicate-with-sh-node-with-sh-xone", """ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path ex:author ; sh:node ex:PersonShape ; sh:minCount 1 ] .
+            ex:PersonShape a sh:NodeShape ; sh:xone ( [ sh:path ex:name ; sh:minCount 1 ] [ sh:path ex:alias ; sh:minCount 1 ] ) .
+            ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ; sh:property [ sh:path ex:email ; sh:minCount 1 ] ."""),
+    case("objects-of-a-predicate-with-sh-class", """ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path ex:author ; sh:class ex:Person ; sh:minCount 1 ] .
+            ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+            ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ; sh:property [ sh:path ex:email ; sh:minCount 1 ] ."""),
+    # with closure, the editor of a book is not its author: the editor need not conform to the shape of the authors
+    case("objects-of-a-predicate-and-another-property-with-the-class", """ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path ex:editor ; sh:class ex:Person ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:author ; sh:class ex:Person ; sh:minCount 1 ; sh:maxCount 1 ] .
+            ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+            ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ; sh:property [ sh:path ex:email ; sh:minCount 1 ] ."""),
+    case("objects-of-a-predicate-of-a-nested-value", """ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path ex:publisher ; sh:minCount 1 ; sh:property [ sh:path ex:address ; sh:minCount 1 ] ] .
+            ex:AddressShape a sh:NodeShape ; sh:targetObjectsOf ex:address ; sh:property [ sh:path ex:city ; sh:minCount 1 ] ."""),
+    case("subjects-of-an-inverse-path", """ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path [ sh:inversePath ex:wrote ] ; sh:minCount 1 ; sh:maxCount 2 ] .
+            ex:WriterShape a sh:NodeShape ; sh:targetSubjectsOf ex:wrote ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),
+    case("ends-of-a-sequence-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ( ex:a ex:b ) ; sh:minCount 1 ] .
+            ex:T a sh:NodeShape ; sh:targetObjectsOf ex:b ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+            ex:U a sh:NodeShape ; sh:targetSubjectsOf ex:a ; sh:property [ sh:path ex:code ; sh:minCount 1 ] ."""),
+    case("recursion-through-the-objects-of-a-predicate", """ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:minCount 1 ; sh:maxCount 2 ] .
+            ex:KnownShape a sh:NodeShape ; sh:targetObjectsOf ex:knows ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] ; sh:property [ sh:path ex:knows ; sh:minCount 1 ] ."""),
+    # the ages conform to the shape (see test_generation.py), but its own entities, which are no objects of ex:age, are
+    # not numbers
+    case("objects-of-a-predicate-with-literal-values", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:age ; sh:datatype xsd:integer ; sh:minCount 1 ] .
+            ex:AgeShape a sh:NodeShape ; sh:targetObjectsOf ex:age ; sh:minInclusive 18 ; sh:maxInclusive 99 .""",
+         known_bug("entities are generated for a shape whose only targets are sh:targetSubjectsOf or "
+                   "sh:targetObjectsOf, and they are not subjects or objects of the predicate")),
     case("recursion-through-a-class", """ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;
             sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
             sh:property [ sh:path ex:knows ; sh:class ex:Person ; sh:minCount 1 ; sh:maxCount 2 ] .""",

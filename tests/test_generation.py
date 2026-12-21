@@ -463,6 +463,18 @@ def test_the_entities_of_a_shape_that_is_a_class_are_its_instances():
         assert len(entities) == 10 and not any((entity, RDF.type, None) in graph for entity in entities)
 
 
+def test_the_values_of_a_property_conform_to_the_shapes_that_target_them():
+    # a shape that targets the objects of a predicate has its literal values as focus nodes too
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:age ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 3 ] .
+        ex:AgeShape a sh:NodeShape ; sh:targetObjectsOf ex:age ; sh:minInclusive 18 ; sh:maxInclusive 99 .
+    """)
+    graph = generate_graph(shapes, 30, seed=1)
+    ages = [age.toPython() for age in graph.objects(None, URIRef("http://example.org/age"))]
+    assert len(ages) >= 30 and all(18 <= age <= 99 for age in ages)
+
+
 @pytest.mark.parametrize("schema", ["http://schema.org/", "https://schema.org/"])
 def test_person_heuristics_also_apply_to_shapes_with_sh_class(schema):
     # Shapes used via sh:node typically declare their class with sh:class instead of sh:targetClass; schema.org terms

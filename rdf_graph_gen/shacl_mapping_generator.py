@@ -171,6 +171,33 @@ def warn_if_path_operators_are_steps(path, shapes_graph):
                   f"so SHACL reads {reading}{hint} The path is generated as SHACL reads it.", stacklevel=2)
 
 
+def warn_if_intermediate_nodes_are_targeted(shapes_graph):
+    """
+    Warn if a sequence path goes through nodes that sh:targetSubjectsOf or sh:targetObjectsOf select (e.g. ex:a/ex:b
+    and a shape with sh:targetObjectsOf ex:a): these intermediate nodes are not generated to conform to such shapes.
+    """
+    targets = {}
+    for parameter, end in ((SH.targetSubjectsOf, "subject"), (SH.targetObjectsOf, "object")):
+        for shape, predicate in shapes_graph.subject_objects(parameter):
+            targets.setdefault((predicate, end), set()).add(shape)
+    if not targets:
+        return
+    paths = {path_to_text(path, shapes_graph): path for path in shapes_graph.objects(None, SH.path)
+             if not isinstance(path, URIRef)}
+    for text, path in sorted(paths.items()):
+        steps = path_steps(path, shapes_graph) or []
+        shapes = set()
+        for (predicate, inverse), (following, following_inverse) in zip(steps, steps[1:]):
+            shapes |= targets.get((predicate, "subject" if inverse else "object"), set())
+            shapes |= targets.get((following, "object" if following_inverse else "subject"), set())
+        if shapes:
+            names = sorted(shape.n3(shapes_graph.namespace_manager) for shape in shapes if isinstance(shape, URIRef))
+            names += ["a blank-node shape"] if any(not isinstance(shape, URIRef) for shape in shapes) else []
+            warnings.warn(f"The property path {text} goes through nodes that the targets of {', '.join(names)} select "
+                          f"(sh:targetSubjectsOf or sh:targetObjectsOf); these nodes are not generated to conform to "
+                          f"these shapes, so the generated data may not conform.", stacklevel=2)
+
+
 def parameter_values(shape_dictionary, parameter):
     """All values of a constraint parameter in a shape dictionary (an empty list if it has none)."""
     values = shape_dictionary.get("values", {}).get(parameter)
@@ -812,4 +839,5 @@ def generate_dictionary_from_shapes_graph(shapes_graph):
         # Add the dictionary to the main dictionary with the node shape URI as the key
         dictionary[n] = d
 
+    warn_if_intermediate_nodes_are_targeted(shapes_graph)
     return dictionary
