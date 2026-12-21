@@ -6,9 +6,9 @@ entities reference entities of other batches only with reuse, and then only enti
 knows (see generate_batch). The batches are written to the output file in batch order, so the output is the same
 regardless of the number of processes. Optionally, each batch is validated right after it is generated (in its
 worker process), which keeps validation as scalable as generation: each entity is checked in its own batch, and
-an entity of another batch is taken to have the classes it is generated with and to conform to its shape (see
-validate_generated). The statistics of the graph's structure (see graph_statistics) are computed per batch, and
-added up.
+an entity of another batch is taken to have the classes it is generated with and to conform to its shape, which
+its own batch checks (see validate_generated). The statistics of the graph's structure (see graph_statistics) are
+computed per batch, and added up.
 """
 import hashlib
 import multiprocessing as mp

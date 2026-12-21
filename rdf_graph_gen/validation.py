@@ -129,7 +129,8 @@ def validate_generated(shapes_graph, data_graph, use_provenance=True, declared_t
     checked in their own batches, where their data is: here, they get the classes that they are generated with
     (in a copy of the data), and the results that come from their missing data are dropped (see
     _results_from_other_batches). A result of an entity of this batch that comes only from an entity of another
-    batch that does not conform is therefore not reported here; that entity's own results are, in its batch.
+    batch that does not conform is therefore not reported here; that entity's own results are, in its batch. Its
+    own batch also checks that it has the classes that it is generated with (see build_validation_shapes).
 
     Returns a ValidationSummary. Raises ValidatorUnavailableError if pySHACL is not installed.
     """
@@ -228,6 +229,20 @@ def build_validation_shapes(shapes_graph, data_graph, use_provenance=True, decla
             extra_nodes = nodes - declared_by_shape.get(shape, set())
             if extra_nodes:
                 _add_targeted_copy(validation_shapes, shapes_graph, shape, extra_nodes)
+
+    # The other batches of a generated graph take the entities of this batch that they can link to (with reuse) to
+    # have the classes that they are generated with (see validate_generated): a shape checks that they have them
+    by_classes = defaultdict(set)
+    for entity, (_, classes) in getattr(data_graph, "linkable_entities", {}).items():
+        if classes:
+            by_classes[classes].add(entity)
+    for classes, nodes in by_classes.items():
+        check = BNode()
+        validation_shapes.add((check, RDF.type, SH.NodeShape))
+        for cls in classes:
+            validation_shapes.add((check, SH["class"], cls))
+        for node in nodes:
+            validation_shapes.add((check, SH.targetNode, node))
     return validation_shapes, provenance_nodes, declared_nodes
 
 

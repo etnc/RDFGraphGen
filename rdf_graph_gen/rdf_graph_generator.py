@@ -769,15 +769,16 @@ def _property_shapes(value):
 class NamingPlan:
     """
     The names of all shapes (see entity_names), the top-level shapes and populations whose entities have IRIs made of
-    their name and an index (named), and, for reuse, the populations (the shapes that are not top-level, whose entities
-    can be values of a property).
+    their name and an index (named), and, for reuse, the shapes whose entities can be values of a property (link
+    targets, see link_shape) and the populations (those that are not top-level).
     """
     def __init__(self, dictionary, top_level):
         self.dictionary = dictionary
         self.top_level = sorted(top_level, key=str)
         self._link_shapes, self._reverse_properties, self._classes = {}, {}, {}
         value_shapes = {_reuse_value_shape(prop, dictionary, top_level) for prop in _property_shapes(dictionary)}
-        self.populations = sorted((value_shapes - {None}) - set(top_level), key=str)
+        self.link_targets = value_shapes - {None}
+        self.populations = sorted(self.link_targets - set(top_level), key=str)
         self.names = entity_names(set(dictionary) | set(top_level), dictionary)
         self.named = {shape for shape in self.top_level + self.populations
                       if _named_entities(_effective_shape(shape, dictionary))}
@@ -1005,11 +1006,14 @@ class GeneratedGraph(Graph):
     validation of the generated graph uses entity_shapes, so that every entity is validated against its shape.
     linked_entities: for every entity that reuse made a value of a property (see _linked_entity), its shape and the
     classes it is generated with; it can be an entity of another batch (see rdf_graph_gen.validation).
+    linkable_entities: with reuse and several batches, the same for every entity of this batch that other batches can
+    link to; validation checks that it has these classes, which the other batches take it to have.
     """
     def __init__(self, *args, provenance=True, base_iri=DEFAULT_BASE_IRI, close=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.entity_shapes = []
         self.linked_entities = {}
+        self.linkable_entities = {}
         # provenance=False: no entity is linked to its shape in the data (the record is still kept)
         self.provenance = provenance
         # close=True: required values are existing entities where possible (see _closure_value)
@@ -1656,6 +1660,8 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
                 iri = plan.iri(key, first_index + i + 1, base_iri)
                 dictionary_to_rdf_graph(dictionary[key], key, result_graph, None, dictionary, [], None, batchID,
                                         iri=iri)
+                if reuse and batches > 1 and key in plan.link_targets and iri is not None:
+                    result_graph.linkable_entities[iri] = (key, plan.classes(key))
     finally:
         _NESTED_NAMES.update(names=None, offsets={}, batch=1, batches=1, numbers={})
         _REUSE.update(probability=0.0, plan=None, total=0, base_iri=None)

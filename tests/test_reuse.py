@@ -322,6 +322,27 @@ def test_a_batch_shows_the_results_of_its_entities_that_do_not_conform():
     assert [report.value(detail, SH.resultPath) for detail in report.objects(result, SH.detail)] == [URIRef(EX + "name")]
 
 
+def test_a_batch_checks_the_classes_that_other_batches_take_its_entities_to_have():
+    shapes = load_shapes(EVENTS)
+    graphs = batches(shapes, 2, 3)
+    # the entities that other batches can link to: those of the venues, addresses and persons (not the conferences)
+    assert {str(entity)[len(NS):] for entity in graphs[1].linkable_entities} == \
+        names("Venue", (3, 4)) | names("Address", (3, 4)) | names("Person", (3, 4))
+    assert not generate_graph(shapes, 2, seed=1, reuse=1).linkable_entities  # one batch: no other batch links
+    # a person that a conference of another batch has as its organizer is not a person in its own batch
+    batch, person = next((batch, person) for batch in graphs for person in own(batch)
+                         if (None, URIRef(EX + "organizer"), person) in whole(graphs) - batch)
+    batch.remove((person, RDF.type, URIRef(EX + "Person")))
+    assert not validate_generated(shapes, whole(graphs)).conforms
+    # the other batches take it to be a person, and its own batch shows that it is not
+    summaries = [validate_generated(shapes, graph) for graph in graphs]
+    assert [summary.conforms for summary in summaries] == [graph is not batch for graph in graphs]
+    report = summaries[graphs.index(batch)].report_graph
+    assert {(report.value(result, SH.focusNode), report.value(result, SH.sourceConstraintComponent))
+            for result in report.objects(None, SH.result) if report.value(result, SH.resultPath) is None} == \
+        {(person, SH.ClassConstraintComponent)}
+
+
 # Reviews of books by their authors, who must be writers
 REVIEWS = """
     ex:ReviewShape a sh:NodeShape ; sh:targetClass ex:Review ;
