@@ -21,9 +21,9 @@ __generate_rdf(input-shape.ttl, output-graph.ttl, scale-factor)__
 - input-shape.ttl is a Turtle file that contains SHACL shapes
 - output-graph.ttl is a Turtle file that will store the generated RDF entities
 - scale-factor determines the size of the generated RDF graph
-- optional: `batch_size`, `seed` (the same seed always produces the same graph), `processes`, `provenance`, `base_iri`, `output_format` and `close` (see the command line options below)
+- optional: `batch_size`, `seed` (the same seed always produces the same graph), `processes`, `provenance`, `base_iri`, `output_format`, `close` and `reuse` (see the command line options below)
 
-__generate_graph(shapes, scale-factor, seed=None)__ returns the generated RDF graph as an rdflib `Graph`, instead of writing it to a file (optional: `provenance`, `base_iri` and `close`).
+__generate_graph(shapes, scale-factor, seed=None)__ returns the generated RDF graph as an rdflib `Graph`, instead of writing it to a file (optional: `provenance`, `base_iri`, `close` and `reuse`).
 
 ## Installation
 
@@ -55,7 +55,7 @@ After generating, `rdfgen` prints the structure of the graph:
 - the number of connected components and the size of the largest;
 - the average degree.
 
-Classes, shapes and constant values from the shapes (e.g. of `sh:in`) are not nodes, since many entities link to each of them. Each top-level entity is generated with its own nested entities, so the graph has at least one connected component per top-level entity.
+Classes, shapes and constant values from the shapes (e.g. of `sh:in`) are not nodes, since many entities link to each of them. Each top-level entity is generated with its own nested entities, so without `--reuse` the graph has at least one connected component per top-level entity. The graph is generated in batches (`--batch_size`), and the statistics of the batches are combined: with `--reuse`, the components that links between batches join are merged.
 
 With `--close` (closure), a required value of a property (`sh:minCount`) is an existing entity of the same top-level entity where possible, instead of a new entity. This closes cycles. For example, take routers that must each be on at least three network links, where each link has two routers as its ends. Without closure, every link leads to a new router, so the routers form a tree. With closure, the links return to routers that already exist, and four of the routers form a full mesh. Closure avoids a second link between the same two routers.
 
@@ -65,6 +65,15 @@ An existing entity is used only where closure can check that it fits:
 - the entity's own property with the reverse path accepts the link and has room for it (`sh:maxCount`), and its shape has no `sh:xone` or `sh:not`.
 
 Otherwise, a new entity is generated as usual.
+
+With `--reuse P` (reuse), a value of a property is, with probability P (from 0 to 1), an existing entity from anywhere in the graph instead of a new entity. This links the entities of different top-level entities, e.g. books that share their authors, so the graph no longer falls apart into one component per top-level entity. Reuse applies to properties whose values are entities of a shape (`sh:node`), or instances of a class (`sh:class`) that a top-level shape targets. The shapes used this way get entities of their own: as many as the scale factor, named like the entities of top-level shapes (e.g. `Author_1` to `Author_100` for `ex:AuthorShape` at scale factor 100). A link goes to one of them, chosen uniformly, in any batch; the other entities of these shapes are numbered on from there.
+
+An existing entity is used only where it fits whatever its other values are, since it can be in another batch:
+- the property's path is a single step, and its constraints are only `sh:node`, `sh:class`, `sh:nodeKind` and the counts; no other property of the entity has a path that starts with the same step or compares its values with this property's (`sh:equals`, `sh:disjoint`, `sh:lessThan`, `sh:lessThanOrEquals`);
+- the existing entity's shape gives its entities IRIs without `sh:pattern` and has no `sh:and`, `sh:or`, `sh:xone` or `sh:not`, and its property with the reverse path (if it has one) accepts the link and has no `sh:maxCount`;
+- it is not the entity itself or one of the property's values already.
+
+Otherwise, a new entity is generated as usual. With `--close`, closure is tried first for the required values, then reuse. The same seed gives the same graph for any number of processes, as without reuse.
 
 ## Checking Conformance
 
@@ -83,6 +92,8 @@ To check any existing RDF graph against SHACL shapes, use the `validate` command
 A generated graph conforms if every generated entity conforms to the shape it was generated from (the generator links each entity to its shape with `sh:description`), and every focus node selected by the target declarations of the shapes conforms to its shape. This makes the check meaningful even for shapes without target declarations. The command prints a summary of the validation results per constraint, distinguishing entities that fail only because a nested entity fails; `--report FILE` writes the full SHACL validation report. The exit status is `0` if the graph conforms, `1` if it does not, and `3` if nothing was checked.
 
 With `--validate`, each batch is checked right after it is generated, so the check scales with the generation. The `validate` command loads the whole graph into memory, so it is intended for small and medium-sized graphs.
+
+With `--reuse`, a batch can link to entities of other batches. Each entity is checked in its own batch, which also checks that it has the classes it was generated with; the other batches take it to have them and to conform to its shape. So an entity that fails only because an entity of another batch that it links to fails (`sh:node`) is not reported in its batch; the failing entity is, in its own. A link can also make an entity of another batch a focus node of a shape with `sh:targetSubjectsOf` or `sh:targetObjectsOf`: `--validate` does not check the entity against that shape, since its own batch may not have the link, but the `validate` command does.
 
 Entities of closed shapes (`sh:closed true`) are not linked to their shape, since the link would break the shape, and `--no-provenance` leaves out all links. `--validate` still checks every entity against its shape; the `validate` command checks such entities only through the target declarations of the shapes and the shapes that refer to them (`sh:node`).
 
