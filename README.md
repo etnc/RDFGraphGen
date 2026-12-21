@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/etnc/RDFGraphGen/main/docs/logo/logo-signal-on-dark.png">
+    <img alt="RDFGraphGen logo" src="https://raw.githubusercontent.com/etnc/RDFGraphGen/main/docs/logo/logo-signal-on-light.png" width="420">
+  </picture>
+</p>
+
 # RDFGraphGen: A Synthetic RDF Graph Generator based on SHACL Shapes
 
 This is a Python package which can be used to generate synthetic RDF knowledge graphs, based on SHACL shapes. 
