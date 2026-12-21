@@ -475,6 +475,124 @@ def test_the_values_of_a_property_conform_to_the_shapes_that_target_them():
     assert len(ages) >= 30 and all(18 <= age <= 99 for age in ages)
 
 
+def _entities(graph, shape):
+    return {entity for entity, name in graph.entity_shapes if name == URIRef("http://example.org/" + shape)}
+
+
+@pytest.mark.parametrize("books", [
+    "sh:property [ sh:path ex:author ; sh:minCount 1 ]",
+    "sh:property [ sh:path [ sh:inversePath ex:author ] ; sh:minCount 1 ]",
+    "sh:property [ sh:path ( ex:publisher ex:author ) ; sh:minCount 1 ]",
+    # through a shape that the books use
+    "sh:property [ sh:path ex:publisher ; sh:node ex:PublisherShape ] .\n"
+    "ex:PublisherShape sh:property [ sh:path ex:author ; sh:minCount 1 ]",
+    "sh:property [ sh:path ex:publisher ; sh:qualifiedValueShape ex:PublisherShape ; sh:qualifiedMinCount 1 ] .\n"
+    "ex:PublisherShape sh:property [ sh:path ex:author ; sh:minCount 1 ]",
+], ids=["property", "inverse-path", "sequence-path", "sh-node", "qualified-value-shape"])
+def test_a_shape_that_targets_the_objects_of_a_predicate_of_other_shapes_has_no_entities_of_its_own(books):
+    # its focus nodes are the objects of the predicate, which conform to it
+    shapes = parse_turtle(f"""
+        ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ; {books} .
+        ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    assert len(_entities(graph, "BookShape")) == 10 and not _entities(graph, "AuthorShape")
+    authors = set(graph.objects(None, URIRef("http://example.org/author")))
+    assert len(authors) >= 10 and all((author, URIRef("http://example.org/name"), None) in graph for author in authors)
+
+
+def test_a_shape_that_targets_the_subjects_of_a_predicate_of_the_shape_of_a_class_has_no_entities_of_its_own():
+    # the authors are persons, whose shape gives them ex:wrote (a magazine uses that shape only to be no person)
+    shapes = parse_turtle("""
+        ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path ex:author ; sh:class ex:Person ; sh:minCount 1 ] .
+        ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ; sh:property [ sh:path ex:wrote ; sh:minCount 1 ] .
+        ex:MagazineShape a sh:NodeShape ; sh:targetClass ex:Magazine ; sh:not [ sh:node ex:PersonShape ] .
+        ex:WriterShape a sh:NodeShape ; sh:targetSubjectsOf ex:wrote ; sh:property [ sh:path ex:pen ; sh:minCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    assert not _entities(graph, "WriterShape")
+    writers = set(graph.subjects(URIRef("http://example.org/wrote"), None))
+    assert len(writers) >= 10 and all((writer, URIRef("http://example.org/pen"), None) in graph for writer in writers)
+
+
+def test_a_shape_with_a_target_class_has_entities_of_its_own_whatever_its_other_targets():
+    shapes = parse_turtle("""
+        ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ; sh:property [ sh:path ex:author ; sh:minCount 1 ] .
+        ex:AuthorShape a sh:NodeShape ; sh:targetClass ex:Author ; sh:targetObjectsOf ex:author ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    authors = _entities(graph, "AuthorShape")
+    assert len(authors) == 10 and all((author, RDF.type, URIRef("http://example.org/Author")) in graph
+                                      for author in authors)
+
+
+def test_a_shape_that_targets_the_subjects_of_rdf_type_has_no_entities_of_its_own_if_entities_are_typed():
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .
+        ex:TypedShape a sh:NodeShape ; sh:targetSubjectsOf rdf:type ; sh:property [ sh:path ex:label ; sh:minCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    assert not _entities(graph, "TypedShape")
+    assert len(set(graph.subjects(URIRef("http://example.org/label"), None))) == 10
+
+
+@pytest.mark.parametrize("books", [
+    "",
+    # the books never have authors
+    "; sh:property [ sh:path ex:author ; sh:maxCount 0 ]",
+    "; sh:not [ sh:property [ sh:path ex:author ; sh:minCount 1 ] ]",
+], ids=["no-property", "maximum-0", "sh-not"])
+def test_the_entities_of_a_shape_that_targets_a_predicate_that_no_other_shape_has_get_a_triple_with_it(books):
+    # each target gets the subjects or objects of the predicate that the entities of another shape need: a value of
+    # ex:reviewer for the reviewers, and a node with ex:author to the authors
+    shapes = parse_turtle(f"""
+        ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book {books} .
+        ex:AuthorShape a sh:NodeShape ; sh:targetObjectsOf ex:author ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+        ex:ReviewerShape a sh:NodeShape ; sh:targetSubjectsOf ex:reviewer ;
+            sh:property [ sh:path ex:email ; sh:minCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    authors, reviewers = _entities(graph, "AuthorShape"), _entities(graph, "ReviewerShape")
+    assert len(authors) == len(reviewers) == 10
+    assert set(graph.objects(None, URIRef("http://example.org/author"))) == authors
+    assert set(graph.subjects(URIRef("http://example.org/reviewer"), None)) == reviewers
+    assert generate_graph(shapes, 10, seed=1).serialize(format="nt") == graph.serialize(format="nt")
+
+
+def test_the_triple_of_an_entity_with_the_predicate_of_a_target_is_one_that_its_shape_allows():
+    # the shape gives its entities a value of ^ex:b, which makes them focus nodes of the second target (no ex:a); a
+    # shape that does not allow any target's triple gets no such triple
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:a ; sh:targetObjectsOf ex:b ;
+            sh:property [ sh:path [ sh:inversePath ex:b ] ; sh:maxCount 1 ] .
+        ex:T a sh:NodeShape ; sh:targetSubjectsOf ex:c ; sh:targetObjectsOf ex:d ;
+            sh:property [ sh:path ex:c ; sh:maxCount 0 ] .
+        ex:U a sh:NodeShape ; sh:targetSubjectsOf ex:e, ex:f ; sh:property [ sh:path ex:e ; sh:maxCount 0 ] .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    ex = "http://example.org/"
+    assert not set(graph.subjects(URIRef(ex + "a"), None))
+    assert set(graph.objects(None, URIRef(ex + "b"))) == _entities(graph, "S")
+    assert set(graph.objects(None, URIRef(ex + "d"))) == _entities(graph, "T")
+    assert set(graph.subjects(URIRef(ex + "f"), None)) == _entities(graph, "U")
+    assert not set(graph.subjects(URIRef(ex + "c"), None)) and not set(graph.subjects(URIRef(ex + "e"), None))
+
+
+def test_the_triples_that_the_entities_of_one_shape_get_make_the_focus_nodes_of_another():
+    # the values of ex:p, which the entities of ex:S get, are the focus nodes of ex:T, which has no entities of its own
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:p .
+        ex:T a sh:NodeShape ; sh:targetObjectsOf ex:p ; sh:datatype xsd:integer .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    assert len(_entities(graph, "S")) == 10 and not _entities(graph, "T")
+    values = list(graph.objects(None, URIRef("http://example.org/p")))
+    integer = URIRef("http://www.w3.org/2001/XMLSchema#integer")
+    assert len(values) == 10 and all(value.datatype == integer for value in values)
+
+
 @pytest.mark.parametrize("schema", ["http://schema.org/", "https://schema.org/"])
 def test_person_heuristics_also_apply_to_shapes_with_sh_class(schema):
     # Shapes used via sh:node typically declare their class with sh:class instead of sh:targetClass; schema.org terms

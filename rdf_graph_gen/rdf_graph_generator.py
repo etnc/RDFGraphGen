@@ -635,8 +635,11 @@ def _path_name(property_dictionary):
     return name[:1].upper() + name[1:]
 
 
-def _parts(value, seen=None):
-    """All shape dictionaries in a shapes dictionary (also nested ones, and those in lists), each once."""
+def _parts(value, seen=None, skipped=("values",)):
+    """
+    All shape dictionaries in a shapes dictionary (also nested ones, and those in lists), each once, except those under
+    the keys in skipped (by default "values", the lists of all values of each parameter).
+    """
     seen = set() if seen is None else seen
     if isinstance(value, dict):
         if id(value) in seen:
@@ -644,11 +647,11 @@ def _parts(value, seen=None):
         seen.add(id(value))
         yield value
         for key, item in value.items():
-            if key != "values":  # (the lists of all values of each parameter)
-                yield from _parts(item, seen)
+            if key not in skipped:
+                yield from _parts(item, seen, skipped)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from _parts(item, seen)
+            yield from _parts(item, seen, skipped)
 
 
 def _node_uses(dictionary):
@@ -847,15 +850,101 @@ def _property_shapes(value):
     return (part for part in _parts(value) if part.get(SH.path) is not None)
 
 
+def _generated_predicates(shapes, dictionary):
+    """
+    The predicates of the triples that the entities of these shapes can have, as far as the shapes tell: those of the
+    paths of their properties (not of sh:not, nor of properties with sh:maxCount 0), and rdf:type if they have classes,
+    also for the shapes that they use (sh:node, sh:qualifiedValueShape, and the shapes that target their classes).
+    """
+    targeting = _targeting_shapes(dictionary)
+    predicates, seen, pending = set(), set(), list(shapes)
+    while pending:
+        shape = pending.pop()
+        if shape in seen or dictionary.get(shape) is None:
+            continue
+        seen.add(shape)
+        for part in _parts(dictionary[shape], skipped=("values", SH["not"])):
+            if part.get(SH.path) is not None and int(part.get(SH.maxCount, 1)) > 0:
+                predicates.update(predicate for predicate, _ in _steps(part))
+            classes = _classes(part)
+            if classes:
+                predicates.add(RDF.type)
+            pending += [name for c in classes for name in targeting.get(c, ())] + parameter_values(part, SH.node)
+            pending += [entry["shape"] for entry in part.get("qualified", ()) if not isinstance(entry["shape"], dict)]
+    return predicates
+
+
+def _target_steps(shape_dictionary):
+    """
+    The steps of the paths that make a node a focus node of a shape through its targets, in IRI order: p (the node is
+    a subject of p) for sh:targetSubjectsOf p, then ^q for sh:targetObjectsOf q.
+    """
+    return ([(p, False) for p in sorted(parameter_values(shape_dictionary, SH.targetSubjectsOf), key=str)]
+            + [(q, True) for q in sorted(parameter_values(shape_dictionary, SH.targetObjectsOf), key=str)])
+
+
+def _with_target_triple(shape_dictionary):
+    """
+    A shape whose entities are focus nodes of its targets (sh:targetSubjectsOf, sh:targetObjectsOf), and the predicate
+    of their triple: the shape itself if its entities get a value of a property with one of these steps (a property
+    without sh:minCount gets one, see _counts), else the shape with a property of the first step that the shape allows
+    (with sh:minCount 1: a value of p, or a node with q to the entity), else the shape itself and None.
+    """
+    properties = {tuple(_steps(prop)): prop for prop in (shape_dictionary.get("properties") or {}).values()}
+    allowed = [step for step in _target_steps(shape_dictionary)
+               if int(properties.get((step,), {}).get(SH.maxCount, 1)) > 0]
+    given = next((step for step in allowed if (step,) in properties and int(properties[(step,)].get(SH.minCount, 1))),
+                 None)
+    if given is not None or not allowed:
+        return shape_dictionary, given[0] if given else None
+    predicate, inverse = allowed[0]
+    prop = {}
+    add_parameter_value(prop, SH.path, BNode() if inverse else predicate)
+    add_parameter_value(prop, SH.minCount, Literal(1))
+    if inverse:
+        prop["path_steps"] = [(predicate, True)]
+    combined = deepcopy(shape_dictionary)
+    merge_shape_dictionaries(combined, {"properties": {property_key(prop): prop}})
+    return combined, predicate
+
+
+def _standalone_shapes(dictionary, top_level):
+    """
+    The top-level shapes that entities are generated for, each with the shape dictionary that they are generated from.
+    A shape whose only targets are sh:targetSubjectsOf and sh:targetObjectsOf (no sh:targetClass) has no entities of
+    its own if the other entities can have triples with one of their predicates: its focus nodes are their subjects or
+    objects, which conform to it (see _with_target_shapes). Otherwise its entities get such a triple, so that its
+    targets select them (see _with_target_triple). These shapes are decided in IRI order, as the triples of the
+    entities of one can make focus nodes of another.
+    """
+    focus_only = [shape for shape in top_level if _target_steps(dictionary[shape])
+                  and not parameter_values(dictionary[shape], SH.targetClass)]
+    standalone = {shape: dictionary[shape] for shape in top_level if shape not in focus_only}
+    predicates = _generated_predicates(standalone, dictionary)
+    pending = sorted(focus_only, key=str)
+    while pending:
+        shape = next((shape for shape in pending
+                      if any(p in predicates for p, _ in _target_steps(dictionary[shape]))), None)
+        if shape is None:
+            shape = pending[0]
+            standalone[shape], predicate = _with_target_triple(dictionary[shape])
+            predicates.add(predicate)
+        pending.remove(shape)
+        predicates |= _generated_predicates([shape], dictionary)
+    return {shape: standalone[shape] for shape in top_level if shape in standalone}
+
+
 class NamingPlan:
     """
     The names of all shapes (see entity_names), the top-level shapes and populations whose entities have IRIs made of
-    their name and an index (named), and, for reuse, the shapes whose entities can be values of a property (link
-    targets, see link_shape) and the populations (those that are not top-level).
+    their name and an index (named), the top-level shapes that entities are generated for, with the shape dictionaries
+    that they are generated from (standalone, see _standalone_shapes), and, for reuse, the shapes whose entities can be
+    values of a property (link targets, see link_shape) and the populations (those that are not top-level).
     """
     def __init__(self, dictionary, top_level):
         self.dictionary = dictionary
         self.top_level = sorted(top_level, key=str)
+        self.standalone = _standalone_shapes(dictionary, self.top_level)
         self._link_shapes, self._reverse_properties, self._classes = {}, {}, {}
         value_shapes = {_reuse_value_shape(prop, dictionary, top_level) for prop in _property_shapes(dictionary)}
         self.link_targets = value_shapes - {None}
@@ -1734,13 +1823,13 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
     # (first_index + 1, ...: the indices of this batch, batch of batches; total: the number of entities of each of
     # these shapes in all batches), see NamingPlan, and the other entities with IRIs are named too (see _NESTED_NAMES)
     plan = _naming_plan(dictionary, independent_node_shapes)
-    root_shapes = independent_node_shapes + (plan.populations if reuse else [])
+    root_shapes = list(plan.standalone) + (plan.populations if reuse else [])
     total = first_index + number_of_samples if total is None else total
     offsets = {plan.names[shape]: total for shape in root_shapes if shape in plan.named}
     _NESTED_NAMES.update(names=plan.names, offsets=offsets, batch=batch, batches=batches, numbers={})
     _REUSE.update(probability=reuse, plan=plan, total=total, base_iri=base_iri)
 
-    # Generate RDF samples for each independent node shape (and population)
+    # Generate RDF samples for each independent node shape that entities are generated for (and population)
     try:
         for key in root_shapes:
             for i in range(0, number_of_samples):
@@ -1750,8 +1839,8 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
                 _LINKS.clear()
                 _SUBGRAPH.clear()
                 iri = plan.iri(key, first_index + i + 1, base_iri)
-                dictionary_to_rdf_graph(dictionary[key], key, result_graph, None, dictionary, [], None, batchID,
-                                        iri=iri)
+                dictionary_to_rdf_graph(plan.standalone.get(key, dictionary[key]), key, result_graph, None, dictionary,
+                                        [], None, batchID, iri=iri)
                 if reuse and batches > 1 and key in plan.link_targets and iri is not None:
                     result_graph.linkable_entities[iri] = LinkTarget(key, first_index + i + 1, plan.classes(key))
     finally:

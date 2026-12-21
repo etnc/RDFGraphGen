@@ -449,13 +449,17 @@ CASES = [
             sh:property [ sh:path ex:knows ; sh:minCount 1 ; sh:maxCount 2 ] .
             ex:KnownShape a sh:NodeShape ; sh:targetObjectsOf ex:knows ;
             sh:property [ sh:path ex:name ; sh:minCount 1 ] ; sh:property [ sh:path ex:knows ; sh:minCount 1 ] ."""),
-    # the ages conform to the shape (see test_generation.py), but its own entities, which are no objects of ex:age, are
-    # not numbers
+    # the shape of the ages has no entities of its own (IRIs, which are not numbers): its focus nodes are the ages
     case("objects-of-a-predicate-with-literal-values", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
             sh:property [ sh:path ex:age ; sh:datatype xsd:integer ; sh:minCount 1 ] .
-            ex:AgeShape a sh:NodeShape ; sh:targetObjectsOf ex:age ; sh:minInclusive 18 ; sh:maxInclusive 99 .""",
-         known_bug("entities are generated for a shape whose only targets are sh:targetSubjectsOf or "
-                   "sh:targetObjectsOf, and they are not subjects or objects of the predicate")),
+            ex:AgeShape a sh:NodeShape ; sh:targetObjectsOf ex:age ; sh:minInclusive 18 ; sh:maxInclusive 99 ."""),
+    # no other shape has these predicates: the entities of the shapes get triples with them
+    case("subjects-of-a-predicate-that-no-other-shape-has", """ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:p ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+            ex:T a sh:NodeShape ; sh:targetObjectsOf ex:p ; sh:property [ sh:path ex:code ; sh:minCount 1 ] ."""),
+    case("objects-of-a-predicate-that-no-other-shape-has", """ex:S a sh:NodeShape ; sh:targetObjectsOf ex:p ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+            ex:T a sh:NodeShape ; sh:targetSubjectsOf ex:p ; sh:property [ sh:path ex:code ; sh:minCount 1 ] ."""),
     case("recursion-through-a-class", """ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;
             sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
             sh:property [ sh:path ex:knows ; sh:class ex:Person ; sh:minCount 1 ; sh:maxCount 2 ] .""",
