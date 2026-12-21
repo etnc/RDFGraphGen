@@ -1,15 +1,17 @@
 """
 Statistics of the structure of a generated graph: how many triples it has, and how its entities are linked.
 
-The nodes are the generated entities and the blank nodes (e.g. the intermediate nodes of sequence paths). Classes,
-shapes and constants from the shapes (e.g. the values of sh:in) are not nodes: many entities link to each of them,
-so counting them would join entities that are not linked to each other. A link is a triple between two nodes. The
-connected components ignore the direction of the links, and the average degree counts both ends of each link.
+The nodes are the generated entities, with a shape or not (e.g. the values of sh:nodeKind sh:IRI), and the blank
+nodes (e.g. the intermediate nodes of sequence paths). Classes, shapes and constants from the shapes (e.g. the values
+of sh:in) are not nodes: many entities link to each of them, so counting them would join entities that are not linked
+to each other. A link is a triple between two nodes. The connected components ignore the direction of the links, and
+the average degree counts both ends of each link.
 
 The statistics of a graph generated in batches are computed per batch and combined (see StatisticsAccumulator). With
 reuse, a batch can link to entities of other batches: such a link counts in the batch that has its triple, and the
 entity is a node of its own batch; the components that such links join are merged across the batches. A triple that
-several batches generate (between terms of the shapes, e.g. the class of a value of sh:in) counts once.
+several batches generate (between terms of the shapes, e.g. the class of a value of sh:in) counts once. An IRI that
+several batches generate from a pattern (sh:pattern: a batch avoids only the IRIs it generated) is a node of each.
 """
 from array import array
 from dataclasses import dataclass, field
@@ -68,16 +70,20 @@ def _count(number, noun):
 
 def graph_statistics(graph):
     """
-    The statistics of a graph. The entities are those of a generated graph (entity_shapes), or else the nodes that
-    link to a shape (sh:description). For a batch of a generated graph that links to entities of other batches or
-    whose entities other batches can link to (with reuse), batch_components holds what merging needs. For a generated
-    graph, shared_triples are its triples without a node or an IRI that it generated, e.g. the class of a value of
-    sh:in: other batches can generate them as well.
+    The statistics of a graph. The entities are the IRIs that a generated graph generated (with a shape, see
+    entity_shapes, or not, see iris_from_constraints), or else, e.g. for a graph read from a file, the nodes that link
+    to a shape (sh:description): a file does not tell the other generated IRIs from constants. For a batch of a
+    generated graph that links to entities of other batches or whose entities other batches can link to (with reuse),
+    batch_components holds what merging needs. For a generated graph, shared_triples are its triples without a node,
+    e.g. the class of a value of sh:in: other batches can generate them as well.
     """
     entity_shapes = getattr(graph, "entity_shapes", None)
     if entity_shapes is None:
         entity_shapes = graph.subject_objects(SH.description)
     entities = {entity for entity, _ in entity_shapes}
+    generated = getattr(graph, "iris_from_constraints", None)
+    if generated is not None:
+        entities.update(generated.values())
     # the entities of other batches that this batch links to (see GeneratedGraph): the links to them count here, but
     # they are nodes of their own batches
     others = {entity: target for entity, target in getattr(graph, "linked_entities", {}).items()
@@ -100,8 +106,6 @@ def graph_statistics(graph):
             parent[node], node = top, parent[node]
         return top
 
-    generated = getattr(graph, "iris_from_constraints", None)
-    generated = None if generated is None else set(generated.values())
     shared = set()
 
     links = 0
@@ -112,7 +116,7 @@ def graph_statistics(graph):
             first, second = root(ends[0]), root(ends[1])
             if first != second:
                 parent[second] = first
-        elif not ends and generated is not None and triple[0] not in generated and triple[2] not in generated:
+        elif not ends and generated is not None:
             shared.add(triple)
 
     sizes = {}  # the number of nodes of each component, by its root (the entities of other batches do not count)

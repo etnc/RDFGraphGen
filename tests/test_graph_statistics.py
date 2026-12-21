@@ -37,6 +37,7 @@ def test_a_constant_shared_by_entities_is_not_a_node():
     """)
     statistics = graph_statistics(graph)
     assert (statistics.nodes, statistics.links, statistics.components) == (2, 0, 2)
+    assert statistics.shared_triples == frozenset()  # (only for the batches of a generated graph)
 
 
 def test_a_blank_node_is_a_node():
@@ -74,6 +75,21 @@ def test_the_entities_of_a_closed_shape_are_nodes():
     graph = generate_graph(load_shapes(PERSON_WITH_ADDRESS.format(closed="; sh:closed true")), 5, seed=1)
     statistics = graph_statistics(graph)
     assert (statistics.nodes, statistics.links, statistics.components) == (10, 5, 5)
+
+
+def test_a_generated_iri_without_a_shape_is_a_node():
+    # the homepages and the ORCID IRIs (sh:pattern) are generated entities without a shape; a file does not tell
+    # them from constants, so the statistics of a file count only the entities linked to their shape (sh:description)
+    graph = generate_graph(load_shapes(r"""
+        ex:PersonShape a sh:NodeShape ;
+            sh:property [ sh:path ex:homepage ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:orcid ; sh:nodeKind sh:IRI ; sh:pattern "^https://orcid\\.org/[0-9]{4}$" ;
+                          sh:minCount 1 ; sh:maxCount 1 ] .
+    """), 5, seed=1)
+    assert graph_statistics(graph) == GraphStatistics(triples=15, nodes=15, links=10, components=5,
+                                                      largest_component=3)
+    from_file = graph_statistics(Graph().parse(data=graph.serialize(format="turtle"), format="turtle"))
+    assert (from_file.nodes, from_file.links) == (5, 0)
 
 
 def test_the_statistics_of_the_output_file(tmp_path):
@@ -144,8 +160,8 @@ def test_an_entity_with_triples_only_in_other_batches_is_a_node():
 
 
 def test_a_triple_that_several_batches_generate_counts_once():
-    # every batch gives the values of sh:in their class (e.g. ex:alice a ex:Person); the things are IRIs that each
-    # batch generates, without a shape
+    # every batch gives the values of sh:in their class (e.g. ex:alice a ex:Person); the things are entities that
+    # each batch generates, without a shape
     shapes = load_shapes("""
         ex:S a sh:NodeShape ;
             sh:property [ sh:path ex:p ; sh:in ( ex:alice ex:bob ) ; sh:class ex:Person ; sh:minCount 1 ] ;
@@ -154,9 +170,12 @@ def test_a_triple_that_several_batches_generate_counts_once():
     dictionary = generate_dictionary_from_shapes_graph(shapes)
     batches = [generate_batch(shapes, dictionary, 2, index, seed=1, batches=3, total=6) for index in (1, 2, 3)]
     whole = GeneratedGraph()
-    for batch in batches:
+    for index, batch in enumerate(batches):
         whole += batch
         whole.entity_shapes += batch.entity_shapes
+        # (the numbers of the entities start anew in each batch)
+        whole.iris_from_constraints.update(((index, number), iri)
+                                           for number, iri in batch.iris_from_constraints.items())
     assert sum(len(batch) for batch in batches) > len(whole)
     # only the triples between terms of the shapes are kept for this (not those of the things)
     shared = set().union(*(graph_statistics(batch).shared_triples for batch in batches))
@@ -166,3 +185,4 @@ def test_a_triple_that_several_batches_generate_counts_once():
         accumulator.add(graph_statistics(batch))
     assert accumulator.summary() == graph_statistics(whole)
     assert accumulator.summary().triples == len(whole)
+    assert (accumulator.summary().nodes, accumulator.summary().links) == (12, 6)

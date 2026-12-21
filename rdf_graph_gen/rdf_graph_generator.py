@@ -1024,7 +1024,8 @@ class GeneratedGraph(Graph):
         self.close = close
         # the IRIs of the generated entities start with this
         self.base_iri = checked_base_iri(base_iri)
-        # IRIs generated from the constraints of their nodes (sh:pattern), by the number of the entity
+        # the IRIs of the generated entities, named (see NamingPlan, _nested_iri) or generated from their constraints
+        # (sh:pattern), by the number of the entity (see _entity_iri)
         self.iris_from_constraints = {}
 
 

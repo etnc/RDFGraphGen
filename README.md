@@ -51,7 +51,7 @@ The output is written in Turtle, or in N-Triples with `--format ntriples` (the d
 
 After generating, `rdfgen` prints the structure of the graph:
 - the number of triples;
-- the number of nodes, i.e. the generated entities and blank nodes, and of links between them, i.e. triples between two nodes;
+- the number of nodes, i.e. the generated entities (with a shape or not, e.g. the values of a property with `sh:nodeKind sh:IRI`) and blank nodes, and of links between them, i.e. triples between two nodes;
 - the number of connected components and the size of the largest;
 - the average degree.
 
