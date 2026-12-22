@@ -62,6 +62,8 @@ COMPONENTS = [
     ("alternative-path", "sh:property [ sh:path [ sh:alternativePath ( ex:p [ sh:inversePath ex:q ] ) ] ; "
                          "sh:minCount 2 ; sh:maxCount 2 ]",
      "ex:x ex:p 1 . ex:y ex:q ex:x .", "ex:x ex:p 1, 2 . ex:y ex:q ex:x ."),
+    ("one-or-more-path", "sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:maxCount 2 ]",
+     "ex:x ex:p ex:y . ex:y ex:p 1 .", "ex:x ex:p ex:y . ex:y ex:p ex:z . ex:z ex:p 1 ."),
     ("and", "sh:and ( [ sh:property [ sh:path ex:a ; sh:minCount 1 ] ] [ sh:property [ sh:path ex:b ; sh:minCount 1 ] ] )",
      "ex:x ex:a 1 ; ex:b 1 .", "ex:x ex:a 1 ."),
     ("or", "sh:or ( [ sh:property [ sh:path ex:a ; sh:minCount 1 ] ] [ sh:property [ sh:path ex:b ; sh:minCount 1 ] ] )",
@@ -103,7 +105,7 @@ COMPONENTS = [
 
 NOT_CHECKED = [
     ("closed", "sh:closed true ; sh:property [ sh:path ex:p ]", "ex:x ex:p 1 ."),
-    ("unsupported-path", "sh:property [ sh:path [ sh:oneOrMorePath ex:a ] ; sh:minCount 1 ]", "ex:x ex:a 1 ."),
+    ("unsupported-path", "sh:property [ sh:path [ sh:zeroOrMorePath ex:a ] ; sh:minCount 1 ]", "ex:x ex:a 1 ."),
 ]
 
 T_SHAPE = "ex:T a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."

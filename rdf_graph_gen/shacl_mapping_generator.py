@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from rdflib import SH, RDF, RDFS, XSD, BNode, URIRef, Namespace, Literal
-from rdflib.paths import AlternativePath, InvPath, SequencePath
+from rdflib.paths import AlternativePath, InvPath, MulPath, OneOrMore, SequencePath
 
 SCH = Namespace("http://schema.org/")
 
@@ -133,8 +133,10 @@ def path_choices(path, shapes_graph):
     """
     For a property path with alternatives (sh:alternativePath, also in sequence and inverse paths): the steps (see
     path_steps) of each sequence of predicates that reaches its values, e.g. ( ex:a [ sh:alternativePath ( ex:b ex:c
-    ) ] ) gives [[(ex:a, False), (ex:b, False)], [(ex:a, False), (ex:c, False)]]. Returns None for paths with other
-    operators (zero-or-more, one-or-more and zero-or-one paths).
+    ) ] ) gives [[(ex:a, False), (ex:b, False)], [(ex:a, False), (ex:c, False)]]. A one-or-more path
+    (sh:oneOrMorePath) gives those of one repetition: the values that are generated are reached through it, and those
+    reached through more repetitions are values too (see path_expression). Returns None for paths with other operators
+    (zero-or-more and zero-or-one paths).
     """
     if isinstance(path, URIRef):
         return [[(path, False)]]
@@ -155,6 +157,9 @@ def path_choices(path, shapes_graph):
                 return None
             choices += element_choices
         return _distinct(choices)
+    repeated = shapes_graph.value(path, SH.oneOrMorePath)
+    if repeated is not None:
+        return path_choices(repeated, shapes_graph)
     inverse = shapes_graph.value(path, SH.inversePath)
     if inverse is not None:
         inverse_choices = path_choices(inverse, shapes_graph)
@@ -186,12 +191,38 @@ def path_expression(path, shapes_graph):
     if inverse is not None:
         element = path_expression(inverse, shapes_graph)
         return None if element is None else InvPath(element)
+    repeated = shapes_graph.value(path, SH.oneOrMorePath)
+    if repeated is not None:
+        element = path_expression(repeated, shapes_graph)
+        return None if element is None else MulPath(element, OneOrMore)
     return None
+
+
+def path_repetition(path, shapes_graph):
+    """
+    The one-or-more path at the end of a property path, e.g. ex:b+ for ( ex:a [ sh:oneOrMorePath ex:b ] ): the nodes
+    that it reaches from a value are values of the path too. As the path of a property shape (sh:path, and
+    path_choices and path_expression, see those), or None if the path does not end with one (or with one inside
+    another operator than a sequence path, e.g. in an alternative).
+    """
+    if isinstance(path, URIRef):
+        return None
+    if (path, RDF.first, None) in shapes_graph:  # sequence path
+        elements = get_list_from_shacl_list(path, shapes_graph)
+        return path_repetition(elements[-1], shapes_graph) if elements else None
+    # a one-or-more path, or the inverse of one: [ sh:inversePath [ sh:oneOrMorePath ex:p ] ] is ^ex:p repeated
+    inverse = shapes_graph.value(path, SH.inversePath)
+    if shapes_graph.value(path if inverse is None else inverse, SH.oneOrMorePath) is None:
+        return None
+    choices, expression = path_choices(path, shapes_graph), path_expression(path, shapes_graph)
+    return None if choices is None or expression is None else {
+        SH.path: path, "path_choices": choices, "path_expression": expression}
 
 
 def warn_unsupported_path(path, shapes_graph):
     warnings.warn(f"The property path {path_to_text(path, shapes_graph)} is not supported yet (only predicate, "
-                  f"sequence, inverse and alternative paths are); the property is not generated.", stacklevel=2)
+                  f"sequence, inverse, alternative and one-or-more paths are); the property is not generated.",
+                  stacklevel=2)
 
 
 # The SHACL path operators: each is the predicate of a blank node in a property path, e.g. [ sh:inversePath ex:p ]
@@ -652,9 +683,9 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
             # Handle SH:path property and nested shapes
             property_path = next(shapes_graph.objects(o, SH.path))
             if not isinstance(property_path, URIRef) and path_choices(property_path, shapes_graph) is None:
-                # a complex property path other than sequence, inverse and alternative paths (e.g. a zero-or-more
-                # path): not supported yet, so the property is skipped (writing the path as a predicate would be
-                # invalid RDF)
+                # a complex property path other than sequence, inverse, alternative and one-or-more paths (e.g. a
+                # zero-or-more path): not supported yet, so the property is skipped (writing the path as a predicate
+                # would be invalid RDF)
                 warn_unsupported_path(property_path, shapes_graph)
                 shape_dictionary["unsupported"] = True  # its conformance cannot be checked (see checker.py)
                 continue
@@ -705,10 +736,13 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
                     shape_dictionary["path_steps"] = steps
                     warn_if_path_operators_are_steps(o, shapes_graph)
                 elif choices is not None:
-                    # a path with alternatives: each value is reached through the steps of one of them, and rdflib
-                    # gives the values of the whole path
+                    # a path with alternatives or a one-or-more path: each value is reached through the steps of one
+                    # of them (of one repetition), and rdflib gives the values of the whole path
                     shape_dictionary["path_choices"] = choices
                     shape_dictionary["path_expression"] = path_expression(o, shapes_graph)
+                    repetition = path_repetition(o, shapes_graph)
+                    if repetition is not None:
+                        shape_dictionary["path_repeat"] = repetition
                     warn_if_path_operators_are_steps(o, shapes_graph)
                 else:
                     # a property shape used in sh:and, sh:or or sh:xone with an unsupported path (see above)

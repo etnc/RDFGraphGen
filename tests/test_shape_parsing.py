@@ -4,7 +4,7 @@ import warnings
 
 import pytest
 from rdflib import BNode, Literal, SH, URIRef
-from rdflib.paths import AlternativePath, InvPath, SequencePath
+from rdflib.paths import AlternativePath, InvPath, MulPath, OneOrMore, SequencePath
 
 from support import parse_turtle
 
@@ -156,6 +156,30 @@ def test_paths_with_alternatives_are_parsed_into_the_steps_of_each(path, choices
     assert "path_steps" not in property_dictionary
 
 
+@pytest.mark.parametrize("path, choices, expression, repeated", [
+    ("[ sh:oneOrMorePath ex:a ]", [[("a", False)]], MulPath(A, OneOrMore), MulPath(A, OneOrMore)),
+    ("( ex:a [ sh:oneOrMorePath ex:b ] )", [[("a", False), ("b", False)]], SequencePath(A, MulPath(B, OneOrMore)),
+     MulPath(B, OneOrMore)),
+    ("( [ sh:oneOrMorePath ex:a ] ex:b )", [[("a", False), ("b", False)]], SequencePath(MulPath(A, OneOrMore), B),
+     None),
+    ("[ sh:inversePath [ sh:oneOrMorePath ( ex:a ex:b ) ] ]", [[("b", True), ("a", True)]],
+     InvPath(MulPath(SequencePath(A, B), OneOrMore)), InvPath(MulPath(SequencePath(A, B), OneOrMore))),
+    ("[ sh:oneOrMorePath [ sh:alternativePath ( ex:a ex:b ) ] ]", [[("a", False)], [("b", False)]],
+     MulPath(AlternativePath(A, B), OneOrMore), MulPath(AlternativePath(A, B), OneOrMore)),
+])
+def test_one_or_more_paths_are_parsed_into_the_steps_of_one_repetition(path, choices, expression, repeated):
+    # the values that are generated are reached through one repetition, and the path at the end that repeats (if any)
+    # reaches the values of their values
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no "not supported" warning
+        shape = parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ; sh:minCount 1 ] .")
+    (property_dictionary,) = shape["properties"].values()
+    assert property_dictionary["path_choices"] == [[(URIRef(EX + p), inverse) for p, inverse in steps]
+                                                   for steps in choices]
+    assert property_dictionary["path_expression"] == expression
+    assert (property_dictionary.get("path_repeat") or {}).get("path_expression") == repeated
+
+
 def test_property_shapes_with_the_same_path_with_alternatives_are_combined():
     shape = parse_shape("""
         ex:S a sh:NodeShape ;
@@ -181,10 +205,10 @@ def test_literal_values_through_inverse_alternatives_only_produce_a_warning(path
 @pytest.mark.parametrize("path, text", [
     ("[ sh:alternativePath ( ex:a [ sh:zeroOrMorePath ex:b ] ) ]", "ex:a|(ex:b*)"),
     ("[ sh:zeroOrMorePath ex:p ]", "ex:p*"),
-    ("[ sh:oneOrMorePath ex:p ]", "ex:p+"),
     ("[ sh:zeroOrOnePath ex:p ]", "ex:p?"),
     ("( ex:a [ sh:zeroOrMorePath ex:b ] )", "ex:a/(ex:b*)"),
-    ("[ sh:inversePath [ sh:oneOrMorePath ex:a ] ]", "^(ex:a+)"),
+    ("[ sh:inversePath [ sh:zeroOrOnePath ex:a ] ]", "^(ex:a?)"),
+    ("[ sh:oneOrMorePath [ sh:zeroOrOnePath ex:a ] ]", "(ex:a?)+"),
 ])
 def test_complex_property_paths_are_skipped_with_a_warning(path, text):
     with pytest.warns(UserWarning, match=re.escape(f"The property path {text} is not supported yet")):

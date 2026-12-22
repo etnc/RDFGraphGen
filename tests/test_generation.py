@@ -327,6 +327,51 @@ def test_the_minimum_of_a_path_with_alternatives_is_not_a_minimum_of_another_pro
     assert set(graph.subject_objects(URIRef("http://example.org/b")))
 
 
+def _one_or_more_values(graph, entity):
+    """The values of ex:p+ for an entity."""
+    return set(graph.transitive_objects(entity, URIRef("http://example.org/p"))) - {entity}
+
+
+def test_the_entities_that_are_values_of_a_one_or_more_path_get_values_of_it_that_satisfy_its_constraints():
+    # ex:T allows values of ex:p, which are values of ex:p+ too, so they are entities of ex:T as well
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:node ex:T ; sh:minCount 1 ] .
+        ex:T a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:p ; sh:minCount 0 ; sh:maxCount 2 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+    values = [value for entity in entities for value in _one_or_more_values(graph, entity)]
+    assert len(values) > len(entities)
+    assert all(_objects(graph, value, "name") for value in values)
+
+
+def test_the_values_of_a_one_or_more_path_get_no_values_of_it_that_their_shapes_do_not_ask_for():
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:node ex:T ; sh:minCount 2 ; sh:maxCount 5 ] .
+        ex:T a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    for entity in set(graph.subjects(RDF.type, URIRef("http://example.org/C"))):
+        values = _one_or_more_values(graph, entity)
+        assert 2 <= len(values) <= 5 and all(not _objects(graph, value, "p") for value in values)
+
+
+def test_the_nodes_that_a_one_or_more_path_reaches_from_a_value_count_for_its_number_of_values():
+    # an entity needs two values of ex:p+: one value with a value of its own is enough
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:class ex:D ; sh:minCount 2 ] .
+        ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:p ; sh:minCount 0 ; sh:maxCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+    assert all(len(_one_or_more_values(graph, entity)) >= 2 for entity in entities)
+    assert any(len(_objects(graph, entity, "p")) == 1 for entity in entities)
+
+
 def test_a_value_of_a_path_with_alternatives_is_generated_for_the_predicate_of_its_alternative():
     # e.g. an e-mail address for ex:email
     shapes = parse_turtle("""
