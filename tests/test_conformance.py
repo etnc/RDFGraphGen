@@ -493,6 +493,19 @@ CASES = [
             sh:property [ sh:path ex:knows ; sh:node ex:P ; sh:minCount 1 ; sh:maxCount 1 ] ;
             sh:property [ sh:path [ sh:inversePath ex:knows ] ; sh:minCount 1 ; sh:maxCount 1 ] .""",
          IGNORE_RECURSION_WARNING),
+    case("recursion-with-a-maximum-on-a-path-with-the-reverse-path-as-an-alternative", """ex:P a sh:NodeShape ;
+            sh:property [ sh:path ex:knows ; sh:node ex:P ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( [ sh:inversePath ex:knows ] ex:likes ) ] ; sh:minCount 1 ;
+                          sh:maxCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-a-path-with-the-reverse-path-as-an-alternative", """ex:P a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:knows [ sh:inversePath ex:knows ] ) ] ; sh:node ex:P ;
+                          sh:minCount 2 ; sh:maxCount 3 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-an-alternative-whose-values-are-targeted", """ex:T a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:targetObjectsOf ex:b ; sh:property [ sh:path ex:a ; sh:maxCount 0 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:nodeKind sh:IRI ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
     case("recursion-through-links-with-two-ends", """ex:Corner a sh:NodeShape ;
             sh:property [ sh:path [ sh:inversePath ex:end ] ; sh:class ex:Link ; sh:minCount 3 ] .
             ex:TwoEnds a sh:NodeShape ; sh:property [ sh:path ex:end ; sh:class ex:Resource ; sh:minCount 2 ;
@@ -551,6 +564,75 @@ CASES = [
             sh:property [ sh:path [ sh:inversePath ( ex:a ex:b ) ] ; sh:minCount 1 ] .""",
          validator_bug("the inverse of the sequence path ex:a/ex:b is evaluated as ^ex:a/^ex:b instead of ^ex:b/^ex:a "
                        "(checked with SPARQL in test_generation.py)")),
+    # paths with alternatives: each value is reached through one of them, and the values of all of them count
+    case("alternative-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:datatype xsd:integer ; sh:minCount 2 ; sh:maxCount 3 ] ."""),
+    case("alternative-path-with-an-inverse-alternative-and-literal-values", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( [ sh:inversePath ex:a ] ex:b ) ] ; sh:datatype xsd:string ; sh:minCount 3 ] ."""),
+    case("alternative-path-with-an-inverse-alternative-and-sh-class", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( [ sh:inversePath ex:a ] ex:b ) ] ; sh:class ex:D ; sh:minCount 4 ] ."""),
+    case("alternative-path-with-a-sequence-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ( ex:a ex:b ) ex:c ) ] ; sh:datatype xsd:date ; sh:minCount 2 ] ."""),
+    case("alternative-path-in-a-sequence-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:alternativePath ( ex:b ex:c ) ] ) ; sh:minCount 2 ] ."""),
+    case("inverse-of-an-alternative-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:inversePath [ sh:alternativePath ( ex:a ex:b ) ] ] ; sh:nodeKind sh:IRI ; sh:minCount 2 ] ."""),
+    case("alternative-path-with-sh-hasValue", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( [ sh:inversePath ex:a ] ex:b ) ] ; sh:hasValue 5 ] ."""),
+    case("alternative-path-to-a-node-shape", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:author ex:editor ) ] ; sh:node ex:T ; sh:minCount 2 ] .
+            ex:T a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),
+    case("alternative-path-with-a-qualified-value-shape", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:qualifiedValueShape [ sh:datatype xsd:integer ] ;
+                          sh:qualifiedMinCount 2 ; sh:qualifiedMaxCount 2 ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("alternative-path-with-unique-languages", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( rdfs:label rdfs:comment ) ] ; sh:datatype rdf:langString ;
+                          sh:uniqueLang true ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("alternative-path-in-a-branch", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:xone ( [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:minCount 1 ] [ sh:path ex:c ; sh:minCount 1 ] ) ."""),
+    # the values of an alternative that another property has are values of both, so they satisfy both, and their number
+    # counts for both
+    case("alternative-path-and-a-property-with-one-of-its-alternatives", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:minCount 2 ; sh:maxCount 2 ; sh:pattern "^x[a-z]{2,9}$" ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:minCount 3 ; sh:maxCount 4 ; sh:maxLength 6 ] ."""),
+    case("alternative-path-and-a-property-with-one-of-its-alternatives-and-sh-maxCount", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:a ; sh:datatype xsd:integer ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("alternative-path-and-a-property-with-more-values", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:minCount 0 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 2 ] ."""),
+    case("two-alternative-paths-with-a-common-alternative", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:datatype xsd:integer ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:c ) ] ; sh:datatype xsd:integer ; sh:minInclusive 10 ;
+                          sh:minCount 2 ; sh:maxCount 2 ] ."""),
+    case("alternative-path-before-a-property-with-one-of-its-alternatives", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:a ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
+    case("alternative-path-with-sh-hasValue-and-a-property-with-one-of-its-alternatives", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:a ; sh:class ex:K ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:hasValue ex:v ] ."""),
+    case("alternative-path-with-a-qualified-value-shape-and-a-property-with-one-of-its-alternatives", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:a ; sh:datatype xsd:integer ; sh:maxInclusive 5 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:qualifiedValueShape [ sh:datatype xsd:integer ] ;
+                          sh:qualifiedMinCount 3 ] ."""),
+    # the intermediate nodes of the alternatives are new nodes, so an alternative that passes through the path of
+    # another property is not used: its intermediate node would be a value of that one too
+    case("alternative-path-and-a-property-with-the-start-of-one-of-its-alternatives", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:a ; sh:node ex:T ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ( ex:a ex:c ) ex:b ) ] ; sh:minCount 3 ] .
+            ex:T a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),
+    case("alternative-path-and-a-sequence-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:minCount 1 ] ;
+            sh:property [ sh:path ( ex:c ex:d ) ; sh:minCount 1 ] ."""),
+    case("alternative-path-in-sh-and", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:and ( [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:minCount 2 ] ) ."""),
+    case("alternative-path-in-a-qualified-value-shape", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:x ; sh:qualifiedValueShape [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:minCount 1 ] ;
+                          sh:qualifiedMinCount 2 ] ."""),
+    case("alternative-path-with-an-alternative-whose-triples-target-the-node", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a [ sh:inversePath ex:b ] ) ] ; sh:nodeKind sh:IRI ; sh:minCount 3 ] .
+            ex:T a sh:NodeShape ; sh:targetObjectsOf ex:b ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),
     # the intermediate nodes of a sequence path are values of the property whose path is the start of the sequence
     # path, so they must conform to its shape too (e.g. an alarm on one of the servers that host an application)
     case("sequence-path-through-the-values-of-another-property", """ex:AppShape a sh:NodeShape ; sh:targetClass ex:App ;

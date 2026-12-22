@@ -56,12 +56,12 @@ def _partners(shape_dictionary):
 def _branch_as_node_shape(branch):
     """
     A shape of sh:and, sh:or or sh:xone, to be combined with a node shape: a property shape becomes a property of
-    the node. Returns None for a property shape with a complex path, which is not supported yet (the parser warns).
+    the node. Returns None for a property shape with a path that is not supported yet (the parser warns).
     """
     sh_path = branch.get(SH.path)
     if sh_path is None:
         return branch
-    if not isinstance(sh_path, URIRef) and not branch.get("path_steps"):
+    if not isinstance(sh_path, URIRef) and not branch.get("path_steps") and not branch.get("path_choices"):
         return None
     return {"properties": {property_key(branch): branch}}
 
@@ -114,6 +114,8 @@ def _add_value(result, node, path, property_dictionary, value, batchID, prefixes
 
 def _values(result, node, path, property_dictionary):
     """The current values of a property of node (the nodes reached through the steps of its path)."""
+    if "path_expression" in property_dictionary:  # a path with alternatives, which rdflib evaluates
+        return set(result.objects(node, property_dictionary["path_expression"]))
     nodes = {node}
     for predicate, inverse in property_dictionary.get("path_steps") or [(path, False)]:
         if inverse:
@@ -124,8 +126,111 @@ def _values(result, node, path, property_dictionary):
 
 
 def _steps(property_dictionary):
-    """The steps of a property's path, as (predicate, inverse) pairs (see path_steps): one for a predicate path."""
+    """
+    The steps of a property's path, as (predicate, inverse) pairs (see path_steps): one for a predicate path, and none
+    for a path with alternatives, whose values are reached through one of several sequences of steps (see
+    _realizations).
+    """
+    if "path_choices" in property_dictionary:
+        return []
     return property_dictionary.get("path_steps") or [(property_dictionary.get(SH.path), False)]
+
+
+def _realizations(property_dictionary):
+    """
+    The sequences of steps through which the values of a property are reached (see path_choices): one, unless its path
+    has alternatives.
+    """
+    return property_dictionary.get("path_choices") or [_steps(property_dictionary)]
+
+
+# The constraints of a property that do not hold for some of its values: sh:minCount, sh:hasValue, sh:equals and the
+# qualified cardinality constraints, which are about all of them, and the path
+_WHOLE_SET_KEYS = {SH.path, "path_steps", "path_choices", "path_expression", SH.minCount, SH.hasValue, SH.equals,
+                   "qualified", "depends_on", "unsupported"}
+
+
+def _part_constraints(property_dictionary):
+    """
+    The constraints of a property that the values reached through one of the sequences of steps of its path must
+    satisfy too, since they are some of its values: its constraints on each value, and sh:maxCount.
+    """
+    kept = {key: value for key, value in property_dictionary.items() if key not in _WHOLE_SET_KEYS | {"values"}}
+    kept["values"] = {key: value for key, value in property_dictionary.get("values", {}).items()
+                      if key not in _WHOLE_SET_KEYS}
+    return deepcopy(kept)
+
+
+def _with_overlapping_properties(property_dictionary, key, properties):
+    """
+    A property of a node (key: its key in properties, the properties of the node), combined with the constraints that
+    its values must satisfy as values of other properties of the node too (see _part_constraints): those whose path
+    has alternatives, one of which is its path, and, for a value of a path with alternatives (see _realized), the
+    properties with the path of the alternative that it is reached through. The property itself if there are none.
+    """
+    steps = _steps(property_dictionary)
+    others = [other for other_key, other in properties.items() if other_key != key and steps in _realizations(other)
+              and ("path_choices" in other or "path_expression" in property_dictionary)]
+    if not steps or not others:
+        return property_dictionary
+    combined = deepcopy(property_dictionary)
+    for other in others:
+        merge_shape_dictionaries(combined, _part_constraints(other))
+    return combined
+
+
+def _realized(property_dictionary, steps):
+    """
+    A property whose path has alternatives, for a value that is reached through one of its sequences of steps: its
+    values are still those of the whole path (see _values), and they are added through these steps (see _add_value).
+    """
+    realized = {key: value for key, value in property_dictionary.items() if key != "path_choices"}
+    realized["path_steps"] = steps
+    if len(steps) == 1 and not steps[0][1]:
+        realized[SH.path] = steps[0][0]  # a predicate (e.g. for the realistic values of some predicates)
+    return realized
+
+
+def _value_property(property_dictionary, key, properties, result, node, dictionary, constant=None):
+    """
+    The property shape that the next value of a property of node is generated from (key, properties: see
+    _with_overlapping_properties). For a path with alternatives, the value is reached through one of its sequences of
+    steps, chosen at random, and the property is realized for it (see _realized); None if none can be used (see
+    _choice_allowed). constant: the value, if it is given (sh:hasValue).
+    """
+    choices = property_dictionary.get("path_choices")
+    if choices is None:
+        return property_dictionary
+    literal = requires_literal_values(property_dictionary) if constant is None else isinstance(constant, Literal)
+    choices = [steps for steps in choices if not (literal and steps[-1][1])
+               and _choice_allowed(steps, key, properties, result, node, dictionary, constant)]
+    if not choices:
+        return None
+    return _with_overlapping_properties(_realized(property_dictionary, random.choice(choices)), key, properties)
+
+
+def _choice_allowed(steps, key, properties, result, node, dictionary, constant):
+    """
+    Whether a value of a property of node (key, properties: see _with_overlapping_properties) can be reached through
+    these steps of its path with alternatives (a literal only through steps that end with a forward step, see
+    _value_property). If they are the path of another property of node, the value is a value of that one too, so it
+    needs room for another value (sh:maxCount), and a given value (constant) must satisfy its constraints on each value
+    (the values that are generated are generated from them). The intermediate nodes of the steps are fresh nodes, so the
+    steps cannot pass through the path of another property: the node would be a value of that one too.
+    """
+    for other_key, other in properties.items():
+        if other_key == key:
+            continue
+        for other_steps in _realizations(other):
+            if other_steps == steps:
+                if (SH.maxCount in other
+                        and len(_values(result, node, other.get(SH.path), other)) >= int(other[SH.maxCount])):
+                    return False
+                if constant is not None and value_conforms(result, constant, other, dictionary) is False:
+                    return False
+            elif other_steps and len(other_steps) < len(steps) and steps[:len(other_steps)] == other_steps:
+                return False
+    return True
 
 
 def _prefix_properties(properties):
@@ -136,7 +241,7 @@ def _prefix_properties(properties):
     """
     if not any(len(prop.get("path_steps") or ()) > 1 for prop in properties.values()):
         return {}
-    steps = {key: _steps(prop) for key, prop in properties.items()}
+    steps = {key: _steps(prop) for key, prop in properties.items() if _steps(prop)}
     prefixes = {}
     for key, path in steps.items():
         found = [(len(other), other_key, properties[other_key]) for other_key, other in steps.items()
@@ -170,7 +275,7 @@ def _counts(property_dictionary, incoming):
     """
     min_count = int(property_dictionary.get(SH.minCount, "1"))
     max_count = int(property_dictionary.get(SH.maxCount, min_count))
-    if incoming is None or _steps(property_dictionary) != incoming[1]:
+    if incoming is None or incoming[1] not in _realizations(property_dictionary):
         return min_count, max_count
     kind = property_dictionary.get(SH.nodeKind)
     broken = ("sh:maxCount" if SH.maxCount in property_dictionary and max_count < 1
@@ -265,8 +370,12 @@ def _end_shapes(dictionary, step, at_start):
 
 
 def _value_targets(property_dictionary, dictionary):
-    """The shapes that target the values of a property, as subjects or objects of the last step of its path."""
-    return _end_shapes(dictionary, _steps(property_dictionary)[-1], at_start=False)
+    """
+    The shapes that target the values of a property, as subjects or objects of the last step of its path (of any of
+    its alternatives).
+    """
+    return list(dict.fromkeys(name for steps in _realizations(property_dictionary)
+                              for name in _end_shapes(dictionary, steps[-1], at_start=False)))
 
 
 def _node_targets(shape_dictionary, dictionary):
@@ -281,7 +390,8 @@ def _node_targets(shape_dictionary, dictionary):
             for branch in branches:
                 properties += ([branch] if branch.get(SH.path) is not None
                                else list((branch.get("properties") or {}).values()))
-    names = [name for prop in properties for name in _end_shapes(dictionary, _steps(prop)[0], at_start=True)]
+    names = [name for prop in properties for steps in _realizations(prop)
+             for name in _end_shapes(dictionary, steps[0], at_start=True)]
     if _classes(shape_dictionary):
         names += _end_shapes(dictionary, (RDF.type, False), at_start=True)
     return names
@@ -376,7 +486,8 @@ def _unfinished_property(entity, steps):
     record = _UNFINISHED.get(entity)
     if record is None:
         return None
-    return next(((record, key, prop) for key, prop in record["properties"].items() if _steps(prop) == steps), None)
+    return next(((record, key, prop) for key, prop in record["properties"].items() if steps in _realizations(prop)),
+                None)
 
 
 def _has_room(entity, steps):
@@ -505,7 +616,9 @@ def _can_take(result, entity, record, step, node, classes, names, pending):
     found = None
     for prop in record["properties"].values():
         steps = _steps(prop)
-        if steps[0] == step:
+        if not steps and any(choice[0] == step for choice in _realizations(prop)):
+            return False  # the link would give a value to a path with alternatives, which is not checked
+        if steps and steps[0] == step:
             if len(steps) > 1:
                 return False  # the link would give values to a sequence path, which are not checked
             found = prop
@@ -531,7 +644,7 @@ def _other_properties_allow_links(property_dictionary, properties):
     step = _steps(property_dictionary)[0]
     predicate, inverse = step
     for other in properties.values():
-        if other is not property_dictionary and _steps(other)[0] == step:
+        if other is not property_dictionary and any(steps[0] == step for steps in _realizations(other)):
             return False
         if not inverse and any(other.get(pair) == predicate for pair in PROPERTY_PAIRS):
             return False
@@ -630,7 +743,10 @@ def _path_name(property_dictionary):
     The clean local name of the predicate of the last step of a property's path, with a capital (Author for ex:author):
     a name for its values. "" if the last step is inverse (its values are the subjects of the predicate).
     """
-    predicate, inverse = _steps(property_dictionary)[-1]
+    steps = _steps(property_dictionary)
+    if not steps:
+        return ""  # a path with alternatives
+    predicate, inverse = steps[-1]
     name = "" if inverse else _clean_name(_local_name(predicate))
     return name[:1].upper() + name[1:]
 
@@ -699,7 +815,8 @@ def _shape_key(shape, dictionary, uses, keys, visiting=()):
         if shape in visiting:
             return "1"
         places = sorted(_shape_key(owner, dictionary, uses, keys, visiting + (shape,)) + " "
-                        + _fingerprint(_steps(part), dictionary) for owner, part in uses.get(shape, ()))
+                        + _fingerprint(_steps(part) or _realizations(part), dictionary)
+                        for owner, part in uses.get(shape, ()))
         keys[shape] = "1" + ";".join(places) + "|" + _fingerprint(shape, dictionary)
     return keys[shape]
 
@@ -784,7 +901,9 @@ def _reverse_property_allows(effective, step):
     found = None
     for prop in (effective.get("properties") or {}).values():
         steps = _steps(prop)
-        if steps[0] == step:
+        if not steps and any(choice[0] == step for choice in _realizations(prop)):
+            return False  # a path with alternatives (see _can_take)
+        if steps and steps[0] == step:
             if len(steps) > 1:
                 return False
             found = prop
@@ -865,7 +984,7 @@ def _generated_predicates(shapes, dictionary):
         seen.add(shape)
         for part in _parts(dictionary[shape], skipped=("values", SH["not"])):
             if part.get(SH.path) is not None and int(part.get(SH.maxCount, 1)) > 0:
-                predicates.update(predicate for predicate, _ in _steps(part))
+                predicates.update(predicate for steps in _realizations(part) for predicate, _ in steps)
             classes = _classes(part)
             if classes:
                 predicates.add(RDF.type)
@@ -1575,8 +1694,15 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
         # ^ex:hosts/^ex:alarmOn) is generated first: the intermediate nodes of the other's values are its values
         prefixes = _prefix_properties(properties)
         needed = {prefix_key for entries in prefixes.values() for _, prefix_key, _ in entries}
-        for key, value in (sorted(properties.items(), key=lambda item: len(prefixes.get(item[0], ()))) if prefixes
-                           else properties.items()):
+        # A property whose path has alternatives is generated last, so that it counts the values that its alternatives
+        # got from the other properties of the node, and those must satisfy its constraints too (and the other way
+        # round, see _with_overlapping_properties and _value_property)
+        alternatives = any("path_choices" in prop for prop in properties.values())
+        for key, value in (sorted(properties.items(), key=lambda item: ("path_choices" in item[1],
+                                                                        len(prefixes.get(item[0], ()))))
+                           if prefixes or alternatives else properties.items()):
+            if alternatives:
+                value = _with_overlapping_properties(value, key, properties)
             
             # the min count of the property that is generated (generate at least 1), without the values it gets when
             # this node is linked to the entity that it is a value of, and without the values that entities further
@@ -1584,7 +1710,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             # path, also those reached through the values of the property whose path is its start: see _add_value)
             sh_min_count, sh_max_count = _counts(value, incoming)
             added = unfinished["values"].get(key, 0)
-            if key in prefixes:
+            if key in prefixes or "path_choices" in value:
                 added = max(added, len(_values(result, node, key, value)))
             sh_min_count, sh_max_count = max(sh_min_count - added, 0), max(sh_max_count - added, 0)
             
@@ -1592,7 +1718,9 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             # sh:hasValue: each of its values must be one of the values (a property can have several)
             has_values = parameter_values(value, SH.hasValue)
             for has_value in has_values:
-                _add_value(result, node, key, value, has_value, batchID, prefixes.get(key, ()), incoming)
+                current = _value_property(value, key, properties, result, node, dictionary, has_value)
+                if current is not None:
+                    _add_value(result, node, key, current, has_value, batchID, prefixes.get(key, ()), incoming)
             sh_max_count -= len(has_values)
             
             # decrease sh_max_count because one value is generated. If the new value is lesser than sh_min_count, decrease sh_min_count to sh_max_count 
@@ -1601,7 +1729,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             
             # the intermediate nodes of a sequence path are values of the property whose path is its start (see
             # above), so that property gets a value if it would have none, unless its sh:maxCount does not allow one
-            linked_back = incoming is not None and _steps(value) == incoming[1]
+            linked_back = incoming is not None and incoming[1] in _realizations(value)
             if (key in needed and sh_min_count < 1 and not (linked_back or added or has_values)
                     and (SH.maxCount not in value or sh_max_count >= 1)):
                 sh_min_count, sh_max_count = 1, max(sh_max_count, 1)
@@ -1630,8 +1758,12 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                 value_shape = _qualified_value_shape(value, entry)
                 missing = int(entry["min"] or 0) - _counted_values(result, node, key, value, entry, dictionary)
                 for i in range(max(missing, 0)):
+                    current = _value_property(value, key, properties, result, node, dictionary)
+                    if current is None:
+                        break
+                    current_shape = value_shape if current is value else _qualified_value_shape(current, entry)
                     generated_prop = _generate_value_until(
-                        lambda: dictionary_to_rdf_graph(value_shape, None, result, node, dictionary,
+                        lambda: dictionary_to_rdf_graph(current_shape, None, result, node, dictionary,
                                                         property_pair_constraint_components, sh_class, batchID,
                                                         ancestors=ancestors),
                         lambda candidate: (qualified_value_conforms(result, candidate, entry, siblings, dictionary)
@@ -1643,7 +1775,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                                       f"was found.",
                                       stacklevel=2)
                         break
-                    _add_value(result, node, key, value, generated_prop, batchID, prefixes.get(key, ()), incoming)
+                    _add_value(result, node, key, current, generated_prop, batchID, prefixes.get(key, ()), incoming)
                     count -= 1
 
             for i in range(0, count):
@@ -1655,33 +1787,37 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                         unfinished["values"][key] = planned - count + i + given
                         break
                 postponed_before = len(property_pair_constraint_components)
+                # (for a path with alternatives: the property realized for the steps through which the value is reached)
+                current = _value_property(value, key, properties, result, node, dictionary)
+                if current is None:
+                    break
                 reused = None
                 if closing and i + given < sh_min_count:  # a required value
-                    reused = _closure_value(result, node, value, properties, classes, names, dictionary)
+                    reused = _closure_value(result, node, current, properties, classes, names, dictionary)
                 if reused is None:
-                    reused = _linked_entity(result, node, key, value, properties, classes, names, incoming)
+                    reused = _linked_entity(result, node, key, current, properties, classes, names, incoming)
                 if reused is None and earlier is not None:
                     if closing or _REUSE["probability"]:  # closure or reuse can have used an earlier entity already
-                        existing = _values(result, node, key, value)
+                        existing = _values(result, node, key, current)
                         earlier = [entity for entity in earlier if entity not in existing]
-                    reused = _earlier_value(earlier, value, ancestors, value_shape_name,
-                                            _repeat_check(result, node, value) if closing else None)
+                    reused = _earlier_value(earlier, current, ancestors, value_shape_name,
+                                            _repeat_check(result, node, current) if closing else None)
                 if reused is not None:
                     generated_prop = reused
                 elif any(entry["max"] is not None for entry in qualified):
                     # other values must not raise a count above sh:qualifiedMaxCount
                     generated_prop = _generate_value_until(
-                        lambda: dictionary_to_rdf_graph(value, None, result, node, dictionary,
+                        lambda: dictionary_to_rdf_graph(current, None, result, node, dictionary,
                                                         property_pair_constraint_components, sh_class, batchID,
                                                         ancestors=ancestors),
-                        lambda candidate: _within_qualified_maxima(result, node, key, value, candidate, dictionary),
+                        lambda candidate: _within_qualified_maxima(result, node, key, current, candidate, dictionary),
                         result, batchID)
                 else:
-                    generated_prop = dictionary_to_rdf_graph(value, None, result, node, dictionary,
+                    generated_prop = dictionary_to_rdf_graph(current, None, result, node, dictionary,
                                                              property_pair_constraint_components, sh_class, batchID,
                                                              ancestors=ancestors)
                 if generated_prop is not None:
-                    _add_value(result, node, key, value, generated_prop, batchID, prefixes.get(key, ()), incoming)
+                    _add_value(result, node, key, current, generated_prop, batchID, prefixes.get(key, ()), incoming)
                 elif len(property_pair_constraint_components) > postponed_before:
                     break  # postponed: all its values are generated later (postpone it once, not once per value)
 

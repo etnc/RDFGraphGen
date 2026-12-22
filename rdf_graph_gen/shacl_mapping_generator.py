@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from rdflib import SH, RDF, RDFS, XSD, BNode, URIRef, Namespace, Literal
+from rdflib.paths import AlternativePath, InvPath, SequencePath
 
 SCH = Namespace("http://schema.org/")
 
@@ -99,30 +100,98 @@ def property_key(property_dictionary):
     key, since all of them must hold. Each property shape writes a complex path as a blank node of its own, so the
     steps, not the node, tell whether two paths are the same (^(ex:a/ex:b) is also the same path as ^ex:b/^ex:a).
     """
+    if "path_expression" in property_dictionary:  # a path with alternatives (see path_choices)
+        return property_dictionary["path_expression"]
     steps = property_dictionary.get("path_steps")
     return tuple(steps) if steps else property_dictionary.get(SH.path)
+
+
+def requires_literal_values(property_dictionary):
+    """Whether a property shape requires its values (or one of them, sh:hasValue) to be literals."""
+    in_values = property_dictionary.get(URIRef(SH['in']))
+    return (property_dictionary.get(SH.datatype) is not None or property_dictionary.get(SH.nodeKind) == SH.Literal
+            or any(isinstance(v, Literal) for v in parameter_values(property_dictionary, SH.hasValue))
+            or bool(in_values and all(isinstance(v, Literal) for v in in_values)))
 
 
 def warn_if_literal_values_are_required(property_dictionary, shapes_graph):
     """
     The values of a path that ends with an inverse step are the subjects of triples, so they cannot be literals:
-    warn if a property shape requires literal values for such a path, as that cannot be satisfied.
+    warn if a property shape requires literal values for such a path (for a path with alternatives, if each of them
+    ends with one), as that cannot be satisfied.
     """
-    steps = property_dictionary.get("path_steps")
-    if not steps or not steps[-1][1]:
+    choices = property_dictionary.get("path_choices") or [property_dictionary.get("path_steps")]
+    if not all(steps and steps[-1][1] for steps in choices):
         return
-    in_values = property_dictionary.get(URIRef(SH['in']))
-    if (property_dictionary.get(SH.datatype) is not None or property_dictionary.get(SH.nodeKind) == SH.Literal
-            or any(isinstance(v, Literal) for v in parameter_values(property_dictionary, SH.hasValue))
-            or (in_values and all(isinstance(v, Literal) for v in in_values))):
+    if requires_literal_values(property_dictionary):
         warnings.warn(f"The values of the property path {path_to_text(property_dictionary[SH.path], shapes_graph)} "
                       f"are the subjects of triples (the path ends with an inverse step), so they cannot be literals; "
                       f"its constraints that require literal values cannot be satisfied.", stacklevel=2)
 
 
+def path_choices(path, shapes_graph):
+    """
+    For a property path with alternatives (sh:alternativePath, also in sequence and inverse paths): the steps (see
+    path_steps) of each sequence of predicates that reaches its values, e.g. ( ex:a [ sh:alternativePath ( ex:b ex:c
+    ) ] ) gives [[(ex:a, False), (ex:b, False)], [(ex:a, False), (ex:c, False)]]. Returns None for paths with other
+    operators (zero-or-more, one-or-more and zero-or-one paths).
+    """
+    if isinstance(path, URIRef):
+        return [[(path, False)]]
+    if (path, RDF.first, None) in shapes_graph:  # sequence path
+        choices = [[]]
+        for element in get_list_from_shacl_list(path, shapes_graph):
+            element_choices = path_choices(element, shapes_graph)
+            if element_choices is None:
+                return None
+            choices = [steps + more for steps in choices for more in element_choices]
+        return _distinct(choices)
+    alternatives = shapes_graph.value(path, SH.alternativePath)
+    if alternatives is not None:
+        choices = []
+        for element in get_list_from_shacl_list(alternatives, shapes_graph):
+            element_choices = path_choices(element, shapes_graph)
+            if element_choices is None:
+                return None
+            choices += element_choices
+        return _distinct(choices)
+    inverse = shapes_graph.value(path, SH.inversePath)
+    if inverse is not None:
+        inverse_choices = path_choices(inverse, shapes_graph)
+        return None if inverse_choices is None else _distinct(
+            [[(p, not backwards) for p, backwards in reversed(steps)] for steps in inverse_choices])
+    return None
+
+
+def _distinct(choices):
+    return [list(steps) for steps in dict.fromkeys(tuple(steps) for steps in choices)]
+
+
+def path_expression(path, shapes_graph):
+    """
+    A property path that path_choices supports as an rdflib path, which rdflib evaluates (e.g. graph.objects(node,
+    path) gives the values of the path for node); None for other paths.
+    """
+    if isinstance(path, URIRef):
+        return path
+    if (path, RDF.first, None) in shapes_graph:  # sequence path
+        elements = [path_expression(element, shapes_graph) for element in get_list_from_shacl_list(path, shapes_graph)]
+        return None if None in elements else elements[0] if len(elements) == 1 else SequencePath(*elements)
+    alternatives = shapes_graph.value(path, SH.alternativePath)
+    if alternatives is not None:
+        elements = [path_expression(element, shapes_graph)
+                    for element in get_list_from_shacl_list(alternatives, shapes_graph)]
+        return None if None in elements else elements[0] if len(elements) == 1 else AlternativePath(*elements)
+    inverse = shapes_graph.value(path, SH.inversePath)
+    if inverse is not None:
+        element = path_expression(inverse, shapes_graph)
+        return None if element is None else InvPath(element)
+    return None
+
+
 def warn_unsupported_path(path, shapes_graph):
-    warnings.warn(f"The property path {path_to_text(path, shapes_graph)} is not supported yet (only predicate paths "
-                  f"are); the property is not generated.", stacklevel=2)
+    warnings.warn(f"The property path {path_to_text(path, shapes_graph)} is not supported yet (only predicate, "
+                  f"sequence, inverse and alternative paths are); the property is not generated.", stacklevel=2)
 
 
 # The SHACL path operators: each is the predicate of a blank node in a property path, e.g. [ sh:inversePath ex:p ]
@@ -185,11 +254,11 @@ def warn_if_intermediate_nodes_are_targeted(shapes_graph):
     paths = {path_to_text(path, shapes_graph): path for path in shapes_graph.objects(None, SH.path)
              if not isinstance(path, URIRef)}
     for text, path in sorted(paths.items()):
-        steps = path_steps(path, shapes_graph) or []
         shapes = set()
-        for (predicate, inverse), (following, following_inverse) in zip(steps, steps[1:]):
-            shapes |= targets.get((predicate, "subject" if inverse else "object"), set())
-            shapes |= targets.get((following, "object" if following_inverse else "subject"), set())
+        for steps in path_choices(path, shapes_graph) or []:
+            for (predicate, inverse), (following, following_inverse) in zip(steps, steps[1:]):
+                shapes |= targets.get((predicate, "subject" if inverse else "object"), set())
+                shapes |= targets.get((following, "object" if following_inverse else "subject"), set())
         if shapes:
             names = sorted(shape.n3(shapes_graph.namespace_manager) for shape in shapes if isinstance(shape, URIRef))
             names += ["a blank-node shape"] if any(not isinstance(shape, URIRef) for shape in shapes) else []
@@ -582,9 +651,10 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
         if p == SH.property:
             # Handle SH:path property and nested shapes
             property_path = next(shapes_graph.objects(o, SH.path))
-            if not isinstance(property_path, URIRef) and path_steps(property_path, shapes_graph) is None:
-                # a complex property path other than sequence and inverse paths (e.g. an alternative path): not
-                # supported yet, so the property is skipped (writing the path as a predicate would be invalid RDF)
+            if not isinstance(property_path, URIRef) and path_choices(property_path, shapes_graph) is None:
+                # a complex property path other than sequence, inverse and alternative paths (e.g. a zero-or-more
+                # path): not supported yet, so the property is skipped (writing the path as a predicate would be
+                # invalid RDF)
                 warn_unsupported_path(property_path, shapes_graph)
                 shape_dictionary["unsupported"] = True  # its conformance cannot be checked (see checker.py)
                 continue
@@ -629,9 +699,16 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
 
             if p == SH.path and not isinstance(o, URIRef):
                 steps = path_steps(o, shapes_graph)
+                choices = path_choices(o, shapes_graph) if steps is None else None
                 if steps is not None:
                     # a sequence or inverse path: its values are reached through these steps, one by one
                     shape_dictionary["path_steps"] = steps
+                    warn_if_path_operators_are_steps(o, shapes_graph)
+                elif choices is not None:
+                    # a path with alternatives: each value is reached through the steps of one of them, and rdflib
+                    # gives the values of the whole path
+                    shape_dictionary["path_choices"] = choices
+                    shape_dictionary["path_expression"] = path_expression(o, shapes_graph)
                     warn_if_path_operators_are_steps(o, shapes_graph)
                 else:
                     # a property shape used in sh:and, sh:or or sh:xone with an unsupported path (see above)

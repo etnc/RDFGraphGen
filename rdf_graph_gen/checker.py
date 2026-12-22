@@ -117,6 +117,8 @@ def value_conforms(graph, value, property_shape, dictionary):
 
 def _path_values(graph, focus, shape):
     """The values of the property shape's path for focus, or None for paths that are not supported."""
+    if "path_expression" in shape:  # a path with alternatives, which rdflib evaluates
+        return set(graph.objects(focus, shape["path_expression"]))
     path = shape[SH.path]
     steps = shape.get("path_steps") or ([(path, False)] if isinstance(path, URIRef) else None)
     if steps is None:

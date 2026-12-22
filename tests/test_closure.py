@@ -150,6 +150,17 @@ def test_closure_uses_only_entities_of_the_class_of_the_property():
         assert len(buyers(graph, order)) == 1
 
 
+def test_closure_never_gives_an_entity_another_value_of_a_path_with_alternatives():
+    # a customer is the customer or a buyer of one order only, which closure does not check: the buyers are new
+    # customers
+    shapes = order_shapes(customer="; sh:property [ sh:path [ sh:alternativePath ( [ sh:inversePath ex:customer ] "
+                                   "[ sh:inversePath ex:buyer ] ) ] ; sh:maxCount 1 ]")
+    graph = generate_graph(shapes, 4, seed=1, close=True)
+    assert_conforms(validate_generated(shapes, graph))
+    for order in graph.subjects(RDF.type, URIRef(EX + "Order")):
+        assert len(set(graph.objects(order, URIRef(EX + "customer"))) | buyers(graph, order)) == 3
+
+
 @pytest.mark.parametrize("seed", range(1, 6))
 def test_closure_never_uses_an_entity_of_a_rejected_attempt(seed):
     # Half the items are rejected (sh:not) and generated again. The buyer of the first item is generated with it, so

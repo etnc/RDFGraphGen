@@ -264,6 +264,80 @@ def test_a_literal_is_never_the_intermediate_node_of_a_sequence_path():
         assert graph.query(query, initBindings={"entity": entity}).askAnswer, f"{entity} has no value of ex:a/ex:b"
 
 
+def _objects(graph, subject, predicate):
+    return list(graph.objects(subject, URIRef("http://example.org/" + predicate)))
+
+
+def test_the_values_of_a_path_with_alternatives_are_spread_over_them():
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a [ sh:inversePath ex:b ] ) ] ; sh:class ex:D ;
+                          sh:minCount 4 ; sh:maxCount 4 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    a, b = URIRef("http://example.org/a"), URIRef("http://example.org/b")
+    for entity in set(graph.subjects(RDF.type, URIRef("http://example.org/C"))):
+        values = set(graph.objects(entity, a)) | set(graph.subjects(b, entity))
+        assert len(values) == 4 and all((value, RDF.type, URIRef("http://example.org/D")) in graph for value in values)
+    assert len(set(graph.subject_objects(a))) > 20 and len(set(graph.subject_objects(b))) > 20
+
+
+def test_a_literal_value_of_a_path_with_alternatives_is_reached_through_a_forward_alternative():
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( [ sh:inversePath ex:a ] ex:b ) ] ; sh:datatype xsd:string ;
+                          sh:minCount 3 ; sh:maxCount 3 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    assert not set(graph.subject_objects(URIRef("http://example.org/a")))
+    for entity in set(graph.subjects(RDF.type, URIRef("http://example.org/C"))):
+        assert len(_objects(graph, entity, "b")) == 3
+
+
+def test_the_values_of_an_alternative_that_another_property_has_are_values_of_both():
+    # ex:a has one value of its own, an integer of at most three digits (sh:maxLength of the path with alternatives),
+    # and the other values of the path with alternatives through ex:a are integers too; ex:c has room for one value
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:datatype xsd:integer ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxLength 3 ;
+                          sh:minCount 4 ; sh:maxCount 4 ] ;
+            sh:property [ sh:path ex:c ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:c ex:d ) ] ; sh:minCount 3 ; sh:maxCount 3 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    integer = URIRef("http://www.w3.org/2001/XMLSchema#integer")
+    a_values = [value for entity in set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+                for value in _objects(graph, entity, "a")]
+    assert len(a_values) > 20 and all(value.datatype == integer and len(value) <= 3 for value in a_values)
+    for entity in set(graph.subjects(RDF.type, URIRef("http://example.org/C"))):
+        assert len(_objects(graph, entity, "a") + _objects(graph, entity, "b")) == 4
+        assert len(_objects(graph, entity, "c")) == 1 and len(_objects(graph, entity, "d")) == 2
+
+
+def test_the_minimum_of_a_path_with_alternatives_is_not_a_minimum_of_another_property_with_one_of_them():
+    # sh:minCount is about all the values of the path with alternatives, so ex:b gets some of them too
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:a ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:minCount 3 ; sh:maxCount 3 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    for entity in set(graph.subjects(RDF.type, URIRef("http://example.org/C"))):
+        assert len(_objects(graph, entity, "a") + _objects(graph, entity, "b")) == 3
+    assert set(graph.subject_objects(URIRef("http://example.org/b")))
+
+
+def test_a_value_of_a_path_with_alternatives_is_generated_for_the_predicate_of_its_alternative():
+    # e.g. an e-mail address for ex:email
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:email ex:note ) ] ; sh:minCount 4 ; sh:maxCount 4 ] .
+    """)
+    graph = generate_graph(shapes, 10, seed=1)
+    emails = set(graph.objects(None, URIRef("http://example.org/email")))
+    assert emails and all("@" in email for email in emails)
+
+
 @pytest.mark.filterwarnings("ignore:At the recursion limit")  # see the next test
 def test_at_the_recursion_limit_the_entity_that_a_value_belongs_to_counts_once():
     # Each R has exactly two links, and each link two ends (R entities), so the shapes use each other until the
@@ -488,7 +562,8 @@ def _entities(graph, shape):
     "ex:PublisherShape sh:property [ sh:path ex:author ; sh:minCount 1 ]",
     "sh:property [ sh:path ex:publisher ; sh:qualifiedValueShape ex:PublisherShape ; sh:qualifiedMinCount 1 ] .\n"
     "ex:PublisherShape sh:property [ sh:path ex:author ; sh:minCount 1 ]",
-], ids=["property", "inverse-path", "sequence-path", "sh-node", "qualified-value-shape"])
+    "sh:property [ sh:path [ sh:alternativePath ( ex:editor ex:author ) ] ; sh:minCount 4 ; sh:maxCount 4 ]",
+], ids=["property", "inverse-path", "sequence-path", "sh-node", "qualified-value-shape", "path-with-alternatives"])
 def test_a_shape_that_targets_the_objects_of_a_predicate_of_other_shapes_has_no_entities_of_its_own(books):
     # its focus nodes are the objects of the predicate, which conform to it
     shapes = parse_turtle(f"""

@@ -227,6 +227,23 @@ def test_shapes_with_the_same_name_are_numbered_independently_of_the_labels_of_b
             for person in pets} == {"Person_1": [True], "Person2_1": [False]}
 
 
+def test_shapes_used_through_paths_with_alternatives_are_numbered_independently_of_the_labels_of_blank_nodes():
+    # two blank-node shapes that differ only in the paths with alternatives that they are used through
+    text = f"""
+        ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:author ex:writer ) ] ; sh:node [ {NAME} ] ;
+                          sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:editor ex:reviewer ) ] ; sh:node [ {NAME} ] ;
+                          sh:minCount 1 ; sh:maxCount 1 ] .
+    """
+    found = []
+    for reverse in (False, True):
+        graph = generate_graph(relabeled(load_shapes(text), reverse), 1, seed=1)
+        found.append([objects(graph, "Book_1", ex[p]) | objects(graph, "Book_1", ex[q])
+                      for p, q in (("author", "writer"), ("editor", "reviewer"))])
+    assert found[0] == found[1] == [{"Entity_1"}, {"Entity2_1"}]
+
+
 def test_the_indices_go_back_with_a_failed_attempt():
     # a ticket with the price 2 satisfies both shapes of sh:xone and is generated again (7 times with seed 1)
     shapes = load_shapes("""

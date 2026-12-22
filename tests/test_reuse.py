@@ -118,7 +118,11 @@ def test_a_link_through_an_inverse_path():
     "; sh:property [ sh:path ( ex:author ex:name ) ; sh:minCount 1 ]",
     # a comparison with the authors
     "; sh:property [ sh:path ex:editor ; sh:disjoint ex:author ]",
-], ids=["sequence-path", "property-pair"])
+    # a path with alternatives, one of which is ex:author
+    "; sh:property [ sh:path [ sh:alternativePath ( ex:author ex:editor ) ] ; sh:maxCount 1 ]",
+    # a path with alternatives, one of which goes through the authors
+    "; sh:property [ sh:path [ sh:alternativePath ( ( ex:author ex:name ) ex:editor ) ] ; sh:minCount 1 ]",
+], ids=["sequence-path", "property-pair", "path-with-alternatives", "path-with-alternatives-through-the-values"])
 def test_no_links_where_another_property_depends_on_the_values(book_property):
     shapes = load_shapes(book(book=book_property))
     graph = generate_graph(shapes, 3, seed=1, reuse=1)
@@ -188,7 +192,10 @@ def test_the_entities_of_populations_are_named_like_those_of_top_level_shapes():
     {"author": "; sh:class ex:Writer"},
     # a constraint that is not checked for reuse
     {"author": "; sh:in ( ex:a ex:b )"},
-], ids=["maximum-on-the-reverse-path", "sh-or", "another-class", "sh-in"])
+    # a path with alternatives through the reverse path, which is not checked for reuse either
+    {"person_property": "; sh:property [ sh:path [ sh:alternativePath ( [ sh:inversePath ex:author ] "
+                        "[ sh:inversePath ex:editor ] ) ] ; sh:maxCount 1 ]"},
+], ids=["maximum-on-the-reverse-path", "sh-or", "another-class", "sh-in", "path-with-alternatives"])
 def test_no_population_for_a_shape_whose_entities_cannot_be_reused(variant):
     # without a population, the authors (if any) have the indices from 1
     graph = generate_graph(load_shapes(book(**variant)), 3, seed=1, reuse=0.5)

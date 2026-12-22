@@ -4,6 +4,7 @@ import warnings
 
 import pytest
 from rdflib import BNode, Literal, SH, URIRef
+from rdflib.paths import AlternativePath, InvPath, SequencePath
 
 from support import parse_turtle
 
@@ -115,6 +116,7 @@ def test_literal_values_through_an_inverse_path_produce_a_warning(constraint):
     ("( ex:a ex:b )", "sh:targetSubjectsOf ex:b"),
     ("( [ sh:inversePath ex:a ] ex:b )", "sh:targetSubjectsOf ex:a"),
     ("( ex:a ex:b ex:c )", "sh:targetObjectsOf ex:b"),
+    ("[ sh:alternativePath ( ( ex:a ex:b ) ex:c ) ]", "sh:targetObjectsOf ex:a"),
 ])
 def test_targets_of_the_nodes_in_the_middle_of_a_sequence_path_produce_a_warning(path, target):
     with pytest.warns(UserWarning, match="goes through nodes that the targets of ex:T select"):
@@ -131,13 +133,58 @@ def test_targets_of_the_ends_of_a_sequence_path_produce_no_warning(path, target)
         parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ] . ex:T a sh:NodeShape ; {target} .")
 
 
+A, B, C = (URIRef(EX + name) for name in "abc")
+
+
+@pytest.mark.parametrize("path, choices, expression", [
+    ("[ sh:alternativePath ( ex:a ex:b ) ]", [[("a", False)], [("b", False)]], AlternativePath(A, B)),
+    ("( ex:a [ sh:alternativePath ( ex:b [ sh:inversePath ex:c ] ) ] )",
+     [[("a", False), ("b", False)], [("a", False), ("c", True)]], SequencePath(A, AlternativePath(B, InvPath(C)))),
+    ("[ sh:inversePath [ sh:alternativePath ( ex:a ( ex:b ex:c ) ) ] ]", [[("a", True)], [("c", True), ("b", True)]],
+     InvPath(AlternativePath(A, SequencePath(B, C)))),
+    ("[ sh:alternativePath ( ex:a [ sh:alternativePath ( ex:b ex:a ) ] ) ]", [[("a", False)], [("b", False)]],
+     AlternativePath(A, B, A)),
+])
+def test_paths_with_alternatives_are_parsed_into_the_steps_of_each(path, choices, expression):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no "not supported" warning
+        shape = parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ; sh:minCount 1 ] .")
+    (property_dictionary,) = shape["properties"].values()
+    assert property_dictionary["path_choices"] == [[(URIRef(EX + p), inverse) for p, inverse in steps]
+                                                   for steps in choices]
+    assert property_dictionary["path_expression"] == expression  # the path that rdflib evaluates
+    assert "path_steps" not in property_dictionary
+
+
+def test_property_shapes_with_the_same_path_with_alternatives_are_combined():
+    shape = parse_shape("""
+        ex:S a sh:NodeShape ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:minCount 1 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 2 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:b ex:a ) ] ; sh:maxCount 3 ] .
+    """)
+    first, second = shape["properties"].values()
+    assert (first[SH.minCount], first[SH.maxCount], second[SH.maxCount]) == (Literal(1), Literal(2), Literal(3))
+
+
+@pytest.mark.parametrize("path, warned", [
+    ("[ sh:alternativePath ( [ sh:inversePath ex:a ] [ sh:inversePath ex:b ] ) ]", True),
+    ("[ sh:alternativePath ( [ sh:inversePath ex:a ] ex:b ) ]", False),  # its literals are values of ex:b
+])
+def test_literal_values_through_inverse_alternatives_only_produce_a_warning(path, warned):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ; sh:datatype xsd:string ] .")
+    assert any("cannot be literals" in str(warning.message) for warning in caught) == warned
+
+
 @pytest.mark.parametrize("path, text", [
-    ("[ sh:alternativePath ( ex:a ex:b ) ]", "ex:a|ex:b"),
+    ("[ sh:alternativePath ( ex:a [ sh:zeroOrMorePath ex:b ] ) ]", "ex:a|(ex:b*)"),
     ("[ sh:zeroOrMorePath ex:p ]", "ex:p*"),
     ("[ sh:oneOrMorePath ex:p ]", "ex:p+"),
     ("[ sh:zeroOrOnePath ex:p ]", "ex:p?"),
     ("( ex:a [ sh:zeroOrMorePath ex:b ] )", "ex:a/(ex:b*)"),
-    ("[ sh:inversePath [ sh:alternativePath ( ex:a ex:b ) ] ]", "^(ex:a|ex:b)"),
+    ("[ sh:inversePath [ sh:oneOrMorePath ex:a ] ]", "^(ex:a+)"),
 ])
 def test_complex_property_paths_are_skipped_with_a_warning(path, text):
     with pytest.warns(UserWarning, match=re.escape(f"The property path {text} is not supported yet")):
