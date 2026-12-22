@@ -1,12 +1,14 @@
 """Tests of the generation process: reproducibility, batching and parallelism, and per-batch validation."""
 import random
 import re
+import warnings
 
 import pytest
-from rdflib import RDF, Graph, Literal, SH, URIRef
+from rdflib import RDF, BNode, Graph, Literal, SH, URIRef
 
 from support import PREFIXES, REPO_ROOT, load_shapes, parse_turtle
 
+from rdf_graph_gen import rdf_graph_generator
 from rdf_graph_gen.multiprocess_generate import PLACEHOLDER, MultiprocessGenerator, UniqueIris
 from rdf_graph_gen.rdf_graph_generator import generate_graph
 from rdf_graph_gen.shacl_mapping_generator import define_dependencies, generate_dictionary_from_shapes_graph
@@ -596,6 +598,146 @@ def test_recursion_is_limited_and_reuses_earlier_entities(min_count):
         if min_count == 1:
             # the Persons at the limit know an earlier Person on their path (here: the one that knows them)
             assert any((b, knows, a) in graph for a, b in graph.subject_objects(knows))
+
+
+KINDS = """
+    ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+        sh:property [ sh:path ex:kind ; sh:in ( {kinds} ) ; sh:minCount 1 ; sh:maxCount 1 ] {values} .
+"""
+
+
+def kinds_shape(path, kinds, reverse=""):
+    """A shape whose entities need a value of path of each kind, which are entities of the shape themselves."""
+    values = "".join(f"""
+        ; sh:property [ sh:path {path} ; sh:qualifiedMinCount 1 ;
+            sh:qualifiedValueShape [ sh:class ex:C ; sh:property [ sh:path ex:kind ; sh:hasValue ex:{kind} ] ] ]"""
+                     for kind in kinds)
+    return parse_turtle(KINDS.format(kinds=" ".join(f"ex:{kind}" for kind in kinds), values=values + reverse))
+
+
+def test_recursion_through_many_qualified_shapes_uses_the_entities_that_count_for_them():
+    # Each entity needs values of five kinds. Once an entity of a kind exists in the subgraph of a top-level entity,
+    # it is used at the recursion limit; generating new ones each time would give thousands of entities.
+    graph = generate_graph(kinds_shape("ex:p", "abcde"), 1, seed=1)
+    entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+    assert 10 < len(entities) < 100
+    kind = URIRef("http://example.org/kind")
+    for entity in entities:
+        values = set(graph.objects(entity, URIRef("http://example.org/p")))
+        assert {str(graph.value(value, kind))[-1] for value in values} == set("abcde")
+        assert entity not in values
+
+
+@pytest.mark.filterwarnings("ignore:At the recursion limit")  # there can be other ones than the expected one
+@pytest.mark.parametrize("path, reverse, message", [
+    # entities of the subgraph that are finished are used only for paths of one step
+    ("( ex:p ex:q )", "", "an earlier entity of <http://example.org/S> is used as another value of .* that counts"),
+    # each entity has two values, so on average, it is the value of two entities
+    ("ex:p", "; sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:maxCount 1 ]",
+     "no earlier entity of <http://example.org/S> has room for another value"),
+])
+def test_recursion_through_qualified_shapes_ends_with_a_warning_if_no_entity_can_be_used(path, reverse, message):
+    with pytest.warns(UserWarning, match=message):
+        graph = generate_graph(kinds_shape(path, "abc", reverse), 1, seed=1)
+    assert len(set(graph.subjects(RDF.type, URIRef("http://example.org/C")))) < 1000
+
+
+def test_an_entity_that_counts_for_a_qualified_shape_is_used_only_if_it_has_room():
+    # at the recursion limit, any entity of the kind in the subgraph can be used, but only for up to eight others
+    shapes = kinds_shape("ex:p", "ab", "; sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:maxCount 8 ]")
+    p = URIRef("http://example.org/p")
+    for seed in range(1, 7):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no entity gets more than its maximum anyway, with a warning
+            graph = generate_graph(shapes, 2, seed=seed)
+        assert all(len(set(graph.subjects(p, value))) <= 8 for value in graph.objects(None, p))
+
+
+@pytest.mark.parametrize("shapes", [
+    # the node itself is the value that counts for both shapes
+    """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+        sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:qualifiedValueShape [ sh:class ex:C ] ;
+                      sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ] ;
+        sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ;
+                      sh:qualifiedValueShape [ sh:class ex:C ; sh:nodeKind sh:BlankNodeOrIRI ] ] .""",
+    # the entity that a value belongs to is the one that counts, whatever the other constraints of the property are
+    """ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:class ex:D ; sh:minCount 1 ] .
+       ex:T a sh:NodeShape ; sh:targetClass ex:D ;
+        sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:qualifiedValueShape [ sh:class ex:C ] ;
+                      sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ;
+                      sh:or ( [ sh:nodeKind sh:IRI ] [ sh:nodeKind sh:BlankNode ] ) ] .""",
+    # the entities of the shape do not have ex:age, so they do not count for the shape that requires it
+    """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+        sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 2 ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ;
+                      sh:qualifiedValueShape [ sh:property [ sh:path ex:age ; sh:minCount 1 ] ] ] .""",
+    """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+        sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 2 ; sh:qualifiedValueShape ex:Old ;
+                      sh:qualifiedMaxCount 0 ] .
+       ex:Old a sh:NodeShape ; sh:property [ sh:path ex:age ; sh:hasValue 99 ] .""",
+    # an entity that counts for one of two disjoint shapes does not count for the other one
+    """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+        sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+        sh:property [ sh:path ex:p ; sh:qualifiedValueShape [ sh:class ex:C ] ; sh:qualifiedMinCount 2 ;
+                      sh:qualifiedMaxCount 2 ; sh:qualifiedValueShapesDisjoint true ] ;
+        sh:property [ sh:path ex:p ; sh:qualifiedValueShape ex:A ; sh:qualifiedMinCount 1 ;
+                      sh:qualifiedMaxCount 1 ; sh:qualifiedValueShapesDisjoint true ] .
+       ex:A a sh:NodeShape ; sh:property [ sh:path ex:kind ; sh:hasValue ex:a ] .""",
+])
+def test_what_is_known_about_entities_that_are_not_finished_yet_avoids_warnings(shapes):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # e.g. that no value that counts was found, or that a maximum can be exceeded
+        assert len(generate_graph(parse_turtle(shapes), 5, seed=1)) > 5
+
+
+def test_above_the_recursion_limit_the_values_that_count_are_new_entities():
+    # both properties ask for the same kind of values, but the value of one is not used for the other
+    shapes = parse_turtle(KINDS.format(kinds="ex:a", values="".join(f"""
+        ; sh:property [ sh:path ex:{name} ; sh:qualifiedMinCount 1 ; sh:qualifiedValueShape [ sh:class ex:C ] ]"""
+                                                                    for name in "pq")))
+    graph = generate_graph(shapes, 5, seed=1)
+    for entity in graph.subjects(SH.description, URIRef("http://example.org/S")):
+        values = [set(graph.objects(entity, URIRef(f"http://example.org/{name}"))) for name in "pq"]
+        assert values[0] and values[1] and not values[0] & values[1]
+
+
+@pytest.mark.filterwarnings("ignore:At the recursion limit")
+@pytest.mark.parametrize("properties, message", [
+    # every value that counts for the first shape counts for the second one
+    ("""sh:property [ sh:path ex:p ; sh:qualifiedValueShape [ sh:class ex:C ] ; sh:qualifiedMinCount 1 ] ;
+        sh:property [ sh:path ex:p ; sh:qualifiedValueShape [ sh:class ex:C ; sh:nodeKind sh:BlankNodeOrIRI ] ;
+                      sh:qualifiedMaxCount 0 ]""", "No value of http://example.org/p that counts"),
+    ("""sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 1 ;
+                      sh:qualifiedValueShape [ sh:nodeKind sh:BlankNodeOrIRI ] ; sh:qualifiedMaxCount 0 ]""",
+     "any earlier entity of <http://example.org/S> as another value of http://example.org/p can exceed"),
+])
+def test_qualified_shapes_that_no_value_can_satisfy_do_not_multiply_the_attempts(properties, message, monkeypatch):
+    # the shape uses itself, so that each attempt for a value includes the attempts for its own values
+    removed = []
+    remove = rdf_graph_generator._remove_nodes_since
+    monkeypatch.setattr(rdf_graph_generator, "_remove_nodes_since", lambda *args: (removed.append(1), remove(*args)))
+    with pytest.warns(UserWarning, match=message):
+        generate_graph(parse_turtle(f"ex:S a sh:NodeShape ; sh:targetClass ex:C ; {properties} ."), 1, seed=1)
+    assert len(removed) < 300
+
+
+@pytest.mark.filterwarnings("ignore:At the recursion limit", "ignore:No value of")
+def test_attempts_that_failed_for_one_value_do_not_end_those_for_another_value():
+    # no value of ex:q can satisfy its shapes, but those of ex:p can, after some attempts: half of them are IRIs
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:q ; sh:qualifiedValueShape [ sh:class ex:D ] ; sh:qualifiedMinCount 1 ] ;
+            sh:property [ sh:path ex:q ; sh:qualifiedValueShape [ sh:class ex:D ; sh:nodeKind sh:BlankNodeOrIRI ] ;
+                          sh:qualifiedMaxCount 0 ] ;
+            sh:property [ sh:path ex:p ; sh:or ( [ sh:nodeKind sh:IRI ] [ sh:nodeKind sh:BlankNode ] ) ;
+                          sh:qualifiedValueShape [ sh:class ex:C ] ; sh:qualifiedMinCount 1 ] ;
+            sh:property [ sh:path ex:p ; sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ; sh:qualifiedMaxCount 0 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+    assert len(entities) > 20
+    for entity in entities:
+        values = set(graph.objects(entity, URIRef("http://example.org/p")))
+        assert values & entities and all(isinstance(value, BNode) for value in values)
 
 
 def test_inverse_paths_never_make_a_literal_the_subject_of_a_triple():

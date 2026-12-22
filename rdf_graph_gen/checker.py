@@ -5,7 +5,8 @@ not hold for the data it generates (the other choices of sh:xone, and sh:not), s
 optional.
 
 The result is True, False, or None if it is not known: for constraint components that are not checked here (e.g.
-sh:closed), for property paths that are not supported, and for very deep sh:node references.
+sh:closed), for property paths that are not supported, for very deep sh:node references, and for entities that are not
+finished yet (graph.unfinished: their classes and other values can still be added).
 
 Only the constraints given in the shapes are checked (a shape dictionary's "values"); the parser also adds hints for
 the generator to shape dictionaries (e.g. the lower bound of the other property of sh:lessThan), which are not
@@ -191,6 +192,8 @@ def _value_set_conforms(graph, focus, values, constraints):
 
 def _value_conforms(graph, value, shape, dictionary, depth, in_property_shape):
     """Whether a value node (of a property shape, or the focus node of a node shape) satisfies the shape."""
+    if value in getattr(graph, "unfinished", ()):
+        return None
     constraints = shape.get("values", {})
     results = []
     for parameter, parameter_values in constraints.items():

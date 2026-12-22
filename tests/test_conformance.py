@@ -1005,6 +1005,225 @@ CASES = [
                           sh:qualifiedValueShapesDisjoint true ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ] ;
             sh:property [ sh:path ex:digit ; sh:qualifiedValueShape [ sh:class ex:Finger ] ;
                           sh:qualifiedValueShapesDisjoint true ; sh:qualifiedMinCount 4 ; sh:qualifiedMaxCount 4 ] ."""),
+    # a qualified shape can lead back to the shape itself: at the recursion limit, the values that count are entities
+    # generated before too, and only those that are known to count
+    case("recursion-through-a-qualifiedValueShape", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ] ."""),
+    case("recursion-through-a-named-qualifiedValueShape", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape ex:S ; sh:qualifiedMinCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-sh-node-in-a-qualifiedValueShape", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:node ex:S ] ; sh:qualifiedMinCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-qualifiedValueShapes-of-two-classes", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:owns ; sh:qualifiedValueShape [ sh:class ex:Pet ] ; sh:qualifiedMinCount 1 ] .
+            ex:PetShape a sh:NodeShape ; sh:targetClass ex:Pet ;
+            sh:property [ sh:path ex:likes ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ] ."""),
+    case("recursion-through-a-qualifiedValueShape-in-a-qualifiedValueShape", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:owns ; sh:qualifiedMinCount 1 ; sh:qualifiedValueShape [
+                sh:property [ sh:path ex:likes ; sh:qualifiedValueShape [ sh:class ex:Person ] ;
+                              sh:qualifiedMinCount 1 ] ] ] ."""),
+    case("recursion-through-a-property-in-a-qualifiedValueShape", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMinCount 1 ; sh:qualifiedValueShape [ sh:class ex:Person ;
+                sh:property [ sh:path ex:likes ; sh:class ex:Person ; sh:minCount 1 ; sh:maxCount 1 ] ] ] ."""),
+    case("recursion-through-a-qualifiedValueShape-with-several-values", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:maxCount 3 ; sh:qualifiedValueShape [ sh:class ex:Person ] ;
+                          sh:qualifiedMinCount 3 ] ."""),
+    case("recursion-through-a-qualifiedValueShape-in-both-directions", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path [ sh:inversePath ex:knows ] ; sh:qualifiedValueShape [ sh:class ex:Person ] ;
+                          sh:qualifiedMinCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ] ."""),
+    case("recursion-through-a-qualifiedValueShape-with-a-maximum-on-the-reverse-path", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedMaxCount 2 ; sh:qualifiedValueShapesDisjoint true ] ;
+            sh:property [ sh:path [ sh:inversePath ex:knows ] ; sh:maxCount 1 ] ."""),
+    case("recursion-through-a-qualifiedValueShape-of-a-sequence-path", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ( ex:account ex:knows ) ; sh:qualifiedValueShape [ sh:class ex:Person ] ;
+                          sh:qualifiedMinCount 1 ] ."""),
+    case("recursion-through-a-qualifiedValueShape-of-a-one-or-more-path", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path [ sh:oneOrMorePath ex:knows ] ; sh:qualifiedValueShape [ sh:class ex:Person ] ;
+                          sh:qualifiedMinCount 1 ] ."""),
+    case("recursion-through-a-qualifiedValueShape-of-a-zero-or-more-path", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path [ sh:zeroOrMorePath ex:knows ] ; sh:qualifiedValueShape [ sh:class ex:Person ] ;
+                          sh:qualifiedMinCount 2 ] ."""),
+    # the node itself is the one value that counts
+    case("qualifiedMaxCount-of-a-path-with-the-node-itself-as-a-value", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:knows ] ; sh:minCount 2 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ] ."""),
+    # the entity that a value belongs to is the one value of its reverse path that counts
+    case("qualifiedMaxCount-of-a-reverse-path", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:owns ; sh:class ex:Pet ; sh:minCount 1 ] .
+            ex:PetShape a sh:NodeShape ; sh:targetClass ex:Pet ;
+            sh:property [ sh:path [ sh:inversePath ex:owns ] ; sh:qualifiedValueShape [ sh:class ex:Person ] ;
+                          sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ] ."""),
+    # the property's own class leads back to the shape, but its qualified shape asks for more than the class
+    case("qualifiedValueShape-with-a-property-at-the-recursion-limit", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:class ex:Person ; sh:minCount 2 ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedMaxCount 1 ;
+                          sh:qualifiedValueShape [ sh:property [ sh:path ex:age ; sh:minCount 1 ] ] ] ."""),
+    # the S entities are IRIs, and the entities generated as values are blank nodes
+    case("qualifiedMaxCount-of-another-shape-at-the-recursion-limit", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 2 ;
+                          sh:qualifiedMaxCount 3 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ] ."""),
+    case("qualifiedMaxCount-that-an-earlier-entity-would-exceed", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:class ex:Person ; sh:minCount 2 ;
+                          sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ; sh:qualifiedMaxCount 0 ] ."""),
+    case("recursion-through-disjoint-qualifiedValueShapes", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:likes ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShapesDisjoint true ; sh:qualifiedMaxCount 1 ] ;
+            sh:property [ sh:path ex:likes ; sh:qualifiedValueShape [ sh:class ex:Pet ] ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShapesDisjoint true ; sh:qualifiedMaxCount 1 ] .
+            ex:PetShape a sh:NodeShape ; sh:targetClass ex:Pet ;
+            sh:property [ sh:path ex:owner ; sh:class ex:Person ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    # a mother and a father, and friends: at the recursion limit, no earlier entity may count for one of the parents
+    case("recursion-through-several-qualifiedValueShapes", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:f ex:m ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:parent ; sh:class ex:Person ; sh:minCount 2 ; sh:maxCount 2 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ;
+                              sh:property [ sh:path ex:kind ; sh:hasValue ex:f ] ] ;
+                          sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ] ;
+            sh:property [ sh:path ex:parent ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:m ] ] ;
+                          sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:Person ; sh:minCount 1 ; sh:maxCount 3 ] ."""),
+    case("recursion-through-disjoint-qualifiedValueShapes-of-one-class", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ex:c ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShapesDisjoint true ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ;
+                              sh:property [ sh:path ex:kind ; sh:hasValue ex:a ] ] ;
+                          sh:qualifiedMinCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShapesDisjoint true ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ;
+                              sh:property [ sh:path ex:kind ; sh:hasValue ex:b ] ] ;
+                          sh:qualifiedMinCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShapesDisjoint true ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ;
+                              sh:property [ sh:path ex:kind ; sh:hasValue ex:c ] ] ;
+                          sh:qualifiedMinCount 1 ] ."""),
+    case("recursion-through-qualifiedValueShapes-of-several-properties-of-a-closed-shape", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:closed true ; sh:ignoredProperties ( rdf:type ) ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ex:c ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:a ] ] ;
+                          sh:qualifiedMinCount 1 ] ;
+            sh:property [ sh:path ex:likes ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:b ] ] ;
+                          sh:qualifiedMinCount 1 ] ;
+            sh:property [ sh:path ex:helps ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:c ] ] ;
+                          sh:qualifiedMinCount 1 ] ."""),
+    case("recursion-through-two-qualifiedValueShapes-with-a-maximum-on-the-reverse-path", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedMaxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:nodeKind sh:BlankNodeOrIRI ] ] ;
+            sh:property [ sh:path [ sh:inversePath ex:knows ] ; sh:maxCount 1 ] ."""),
+    case("recursion-through-a-qualifiedValueShape-with-other-values", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:class ex:Person ; sh:minCount 2 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ] ."""),
+    case("recursion-through-qualifiedValueShapes-with-two-values-each", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMinCount 2 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:a ] ] ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMinCount 2 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:b ] ] ] ."""),
+    case("recursion-through-qualifiedValueShapes-of-a-sequence-path", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ( ex:account ex:knows ) ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:a ] ] ] ;
+            sh:property [ sh:path ( ex:account ex:knows ) ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:b ] ] ] ."""),
+    case("recursion-through-a-qualifiedValueShape-with-two-values-in-both-directions", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path [ sh:inversePath ex:knows ] ; sh:qualifiedValueShape [ sh:class ex:Person ] ;
+                          sh:qualifiedMinCount 2 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 2 ] ."""),
+    # the values of ex:likes are of both classes, so they count for neither shape
+    case("recursion-through-disjoint-qualifiedValueShapes-with-an-entity-of-both", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:likes ; sh:qualifiedValueShape [ sh:class ex:Person, ex:Pet ] ;
+                          sh:qualifiedMinCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShapesDisjoint true ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Pet ] ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShapesDisjoint true ] ."""),
+    case("recursion-through-disjoint-qualifiedValueShapes-one-of-them-named", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 2 ;
+                          sh:qualifiedMaxCount 2 ; sh:qualifiedValueShapesDisjoint true ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape ex:A ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedMaxCount 1 ; sh:qualifiedValueShapesDisjoint true ] .
+            ex:A a sh:NodeShape ; sh:property [ sh:path ex:kind ; sh:hasValue ex:a ] ."""),
+    # what is known about the entities that are not finished yet: whether they are IRIs, and the values they have
+    case("qualifiedMaxCount-that-an-earlier-entity-would-exceed-as-a-value-that-counts", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 2 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ;
+                          sh:qualifiedMaxCount 0 ] ."""),
+    case("qualifiedMaxCount-that-an-earlier-entity-can-exceed", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 2 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMaxCount 1 ;
+                          sh:qualifiedValueShape [ sh:property [ sh:path ex:kind ; sh:hasValue ex:b ] ] ] ."""),
+    case("qualifiedMaxCount-of-a-named-shape-that-an-earlier-entity-can-exceed", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 2 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape ex:A ; sh:qualifiedMaxCount 1 ] .
+            ex:A a sh:NodeShape ; sh:property [ sh:path ex:kind ; sh:hasValue ex:a ] ."""),
+    case("qualifiedMaxCount-that-an-earlier-entity-can-exceed-with-a-property-generated-later", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:a ] ] ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:property [ sh:path ex:kind ; sh:hasValue ex:b ] ] ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMaxCount 1 ;
+                          sh:qualifiedValueShape [ sh:property [ sh:path ex:kind ; sh:hasValue ex:b ] ] ] ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("qualifiedMaxCount-that-an-earlier-entity-can-exceed-with-a-value-that-is-not-known-yet", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 2 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMaxCount 1 ;
+                          sh:qualifiedValueShape [ sh:property [ sh:path ex:kind ; sh:hasValue ex:b ] ] ] ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] .""",
+         pytest.mark.filterwarnings("ignore:At the recursion limit")),
+    # an entity without ex:age conforms to the second shape, unless it is a blank node
+    case("qualifiedMaxCount-of-a-shape-with-an-optional-property", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 2 ] ;
+            sh:property [ sh:path ex:knows ; sh:qualifiedMaxCount 0 ; sh:qualifiedValueShape [ sh:nodeKind sh:IRI ;
+                              sh:property [ sh:path ex:age ; sh:minCount 0 ; sh:datatype xsd:integer ] ] ] ."""),
+    # the earlier entities are the values of ex:likes: all are IRIs, so ex:knows needs a new one
+    case("qualifiedMaxCount-that-every-earlier-entity-would-exceed", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:likes ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:nodeKind sh:IRI ] ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:Person ; sh:minCount 1 ;
+                          sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ; sh:qualifiedMaxCount 0 ] ."""),
+    case("qualifiedMaxCounts-of-a-path-with-the-node-itself-as-a-value", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:knows ] ; sh:minCount 2 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ] ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ] ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:knows ] ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ;
+                          sh:qualifiedValueShape [ sh:class ex:Person ; sh:nodeKind sh:BlankNodeOrIRI ] ] ."""),
+    # whether the entity that a value belongs to counts is not known yet when the values of its reverse path are generated
+    case("qualifiedValueShape-of-a-reverse-path-with-a-property-generated-later", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:Person ; sh:property [ sh:path ex:owns ; sh:class ex:Pet ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:kind ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ; sh:maxCount 1 ] .
+            ex:PetShape a sh:NodeShape ; sh:targetClass ex:Pet ;
+            sh:property [ sh:path [ sh:inversePath ex:owns ] ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShape [ sh:property [ sh:path ex:kind ; sh:hasValue ex:a ] ] ] ."""),
+    # the entity that a value belongs to is an IRI, so the other values of the reverse path are blank nodes
+    case("qualifiedMaxCount-of-a-reverse-path-with-other-values", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:owns ; sh:class ex:Pet ; sh:minCount 1 ] .
+            ex:PetShape a sh:NodeShape ; sh:targetClass ex:Pet ;
+            sh:property [ sh:path [ sh:inversePath ex:owns ] ; sh:minCount 3 ; sh:maxCount 3 ;
+                          sh:or ( [ sh:nodeKind sh:IRI ] [ sh:nodeKind sh:BlankNode ] ) ;
+                          sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ; sh:qualifiedMaxCount 1 ] ."""),
+    case("qualifiedMaxCount-of-a-reverse-path-with-other-values-that-count", """ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:owns ; sh:class ex:Pet ; sh:minCount 1 ] .
+            ex:PetShape a sh:NodeShape ; sh:targetClass ex:Pet ;
+            sh:property [ sh:path [ sh:inversePath ex:owns ] ; sh:maxCount 3 ;
+                          sh:or ( [ sh:nodeKind sh:IRI ] [ sh:nodeKind sh:BlankNode ] ) ;
+                          sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ; sh:qualifiedMaxCount 1 ] ;
+            sh:property [ sh:path [ sh:inversePath ex:owns ] ; sh:qualifiedMinCount 2 ;
+                          sh:qualifiedValueShape [ sh:property [ sh:path ex:age ; sh:minCount 1 ] ] ] ."""),
 ]
 
 

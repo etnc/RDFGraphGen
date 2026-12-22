@@ -6,7 +6,7 @@ import warnings
 
 import pyshacl
 import pytest
-from rdflib import Graph, URIRef
+from rdflib import RDF, Graph, URIRef
 
 from support import PREFIXES, parse_turtle
 
@@ -158,6 +158,22 @@ def test_a_shape_with_a_property_that_was_skipped_is_unknown():
 def test_a_shape_that_is_not_defined_has_no_constraints():
     # SHACL reads every value of sh:node as a shape, so one that is not defined is a shape without constraints
     assert check("sh:property [ sh:path ex:p ; sh:node ex:Undefined ]", "ex:x ex:p ex:y .") == (True, True)
+
+
+def test_whether_an_unfinished_entity_conforms_is_unknown():
+    # its classes and the values of its other properties can still be added
+    dictionary = generate_dictionary_from_shapes_graph(parse_turtle("""
+        ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ] ."""))
+    shape = dictionary[URIRef(EX + "S")]
+    graph = Graph()
+    node, value = URIRef(EX + "node"), URIRef(EX + "value")
+    graph.add((node, URIRef(EX + "p"), value))
+    assert conforms(graph, node, shape, dictionary) is False
+    graph.unfinished = {value: {}}
+    assert conforms(graph, node, shape, dictionary) is None
+    graph.unfinished = {}
+    graph.add((value, RDF.type, URIRef(EX + "C")))
+    assert conforms(graph, node, shape, dictionary) is True
 
 
 def test_the_checker_agrees_with_pyshacl_on_generated_data():

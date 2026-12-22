@@ -150,7 +150,8 @@ def _realizations(property_dictionary):
 # The constraints of a property that are about all of its values, not about each: sh:minCount, sh:maxCount (see
 # _shared_room), sh:hasValue, sh:equals and the qualified cardinality constraints, and the path
 _WHOLE_SET_KEYS = {SH.path, "path_steps", "path_choices", "path_expression", "path_repeat", "minimal", SH.minCount,
-                   SH.maxCount, SH.hasValue, SH.equals, "qualified", "depends_on", "unsupported"}
+                   SH.maxCount, SH.hasValue, SH.equals, "qualified", SH.qualifiedValueShape, SH.qualifiedMinCount,
+                   SH.qualifiedMaxCount, SH.qualifiedValueShapesDisjoint, "depends_on", "unsupported"}
 
 
 def _part_constraints(property_dictionary):
@@ -595,7 +596,9 @@ def _earlier_entities(ancestors, value_shape, node):
 # The entities whose properties are being generated: those on the path from the top-level entity to the entity that
 # is generated now, which are the earlier entities that can be used as values at the recursion limit. For each: its
 # properties, the link to the entity that it is a value of (see _incoming), the number of values of each property as
-# far as it is known ("values"), and the properties whose number of values is already chosen ("planned").
+# far as it is known ("values"), the properties whose number of values is already chosen ("planned"), the classes and
+# the shapes that it was generated with ("classes" and "names"), and, while a value that counts for a qualified
+# cardinality constraint is generated for it, the constraints on that value ("counting", see _counts_when_finished).
 _UNFINISHED = {}
 
 # At the recursion limit, an earlier entity is used as a value only if it has room for one more value of its property
@@ -666,9 +669,10 @@ def _count_value(entity, steps):
 # entity's subgraph where possible, instead of a new entity. This closes cycles, e.g. links between routers that form
 # a full mesh, which nested generation alone never does.
 
-# The entities of the current top-level entity's subgraph (kept only with closure): for each, the names of the shapes
-# and the classes it was generated with, its properties, and whether its shape restricts it further (sh:xone, sh:not)
-# or is closed (sh:closed)
+# The entities of the current top-level entity's subgraph, for closure and _counting_value_at_limit: for each, the names
+# of the shapes and the classes it was generated with, its properties, whether its shape restricts it further (sh:xone,
+# sh:not) or is closed (sh:closed), and, for a value that counts for a qualified cardinality constraint, the
+# constraints that it was generated with ("counted", see _part_constraints)
 _SUBGRAPH = {}
 
 # The constraints of a property shape that closure can check for an existing entity as its value (see _accepts). A
@@ -1445,6 +1449,8 @@ class GeneratedGraph(Graph):
         self.provenance = provenance
         # close=True: required values are existing entities where possible (see _closure_value)
         self.close = close
+        # the entities that are not finished yet (their conformance is not known, see rdf_graph_gen.checker)
+        self.unfinished = _UNFINISHED
         # the IRIs of the generated entities start with this
         self.base_iri = checked_base_iri(base_iri)
         # the IRIs of the generated entities, named (see NamingPlan, _nested_iri) or generated from their constraints
@@ -1536,18 +1542,29 @@ def _generate_checked(xone_lists, negated_shapes, generate, result, dictionary, 
     return value
 
 
-def _generate_value_until(generate, accept, result, batchID):
+def _generate_value_until(generate, accept, result, batchID, record, constraints):
     """
     A value from generate() that accept() accepts, trying up to CHECKED_ATTEMPTS times (the nodes of a rejected value
     are removed first); None if generate() gives none (e.g. the property is postponed) or none is accepted.
+    record: that of the entity that the value is for (see _UNFINISHED); constraints: those on the value. In a recursive
+    shape, each attempt can include attempts for a value with the same constraints further down. If all of those
+    failed, no more are made for this value: otherwise, the attempts would multiply with each level.
     """
+    record["attempted"], record["hopeless"] = constraints, False
+    value = None
     for _ in range(CHECKED_ATTEMPTS):
         checkpoint = _checkpoint()
         value = generate()
         if value is None or accept(value):
-            return value
+            break
         _remove_nodes_since(result, batchID, checkpoint)
-    return None
+        value = None
+        if record["hopeless"]:
+            break
+    else:
+        for other in _UNFINISHED.values():
+            other["hopeless"] = other.get("hopeless") or other.get("attempted") == constraints
+    return value
 
 
 def _qualified_value_shape(property_dictionary, entry):
@@ -1569,23 +1586,141 @@ def _qualified_value_shape(property_dictionary, entry):
     return shape
 
 
-def _counted_values(result, node, path, property_dictionary, entry, dictionary):
-    """The number of values of the property of node that count for a qualified cardinality constraint."""
-    siblings = [other for other in property_dictionary["qualified"] if other is not entry]
-    return sum(qualified_value_conforms(result, value, entry, siblings, dictionary) is True
-               for value in _values(result, node, path, property_dictionary))
+def _counts_when_finished(entity, constraints, entry, siblings):
+    """
+    Whether an unfinished entity on the path to the current one will count for a qualified cardinality constraint (an
+    entry of "qualified"; siblings: the others of the property), and satisfy the other constraints on the value
+    (constraints: all of them, see _part_constraints): it is generated as a value with the same constraints, or its
+    classes and shapes are all that they ask for (and with sh:qualifiedValueShapesDisjoint, it lacks a class of each
+    sibling shape).
+    """
+    path = list(_UNFINISHED)
+    position = path.index(entity)
+    if position and _UNFINISHED[path[position - 1]].get("counting") == constraints:
+        return True
+    record = _UNFINISHED[entity]
+    return (_checkable(constraints) and _accepts(constraints, entity, record["classes"], record["names"])
+            and not (entry["disjoint"] and any(
+                not isinstance(sibling["shape"], dict)
+                or all(c in record["classes"] for c in parameter_values(sibling["shape"], URIRef(SH["class"])))
+                for sibling in siblings)))
 
 
-def _within_qualified_maxima(result, node, path, property_dictionary, candidate, dictionary):
-    """Whether a new value of the property keeps every count of a qualified cardinality constraint at its maximum."""
+def _can_conform(result, entity, shape, dictionary):
+    """
+    Whether an unfinished entity can conform to a shape once it is finished: not if it has another node kind, lacks a
+    class of the shape or a property that the shape requires, or if a property that already has all of its values
+    breaks the constraints of the shape.
+    """
+    record = _UNFINISHED[entity]
+    if not (all(has_node_kind(entity, {kind}) for kind in parameter_values(shape, SH.nodeKind))
+            and all(c in record["classes"] for c in parameter_values(shape, URIRef(SH["class"])))):
+        return False
+    for key, prop in shape.get("properties", {}).items():
+        if key not in record["properties"]:
+            if int(prop.get(SH.minCount, 0)) > 0 or SH.hasValue in prop:
+                return False
+        elif (key in record["planned"] and len(_values(result, entity, key, prop)) >= record["values"][key]
+              and conforms(result, entity, prop, dictionary) is False):
+            return False
+    return True
+
+
+def _counts_for(result, value, property_dictionary, entry, dictionary, possibly=False):
+    """
+    Whether a value of a property counts for one of its qualified cardinality constraints (an entry of "qualified").
+    For an unfinished entity, it can be that this is not known yet: then the result is False, or, with possibly=True,
+    whether it can count.
+    """
+    def others(one):
+        return [other for other in property_dictionary["qualified"] if other is not one]
+
+    def counts(one):
+        # it satisfies the constraints of the property itself, so those of the qualified shape alone tell it too
+        return any(_counts_when_finished(value, _part_constraints(_qualified_value_shape(shape, one)), one, others(one))
+                   for shape in (property_dictionary, {}))
+
+    if value not in _UNFINISHED:
+        return qualified_value_conforms(result, value, entry, others(entry), dictionary) is True
+    if counts(entry):
+        return True
+    if not possibly or entry["disjoint"] and any(counts(other) for other in others(entry)):
+        return False
+    shape = entry["shape"] if isinstance(entry["shape"], dict) else dictionary.get(entry["shape"], {})
+    return _can_conform(result, value, shape, dictionary)
+
+
+def _counted_values(result, node, path, property_dictionary, entry, dictionary, linked, possibly=False):
+    """
+    The number of values of the property of node that count for a qualified cardinality constraint (see _counts_for),
+    with those that it gets once node is linked to the entity that it is a value of (linked).
+    """
+    return sum(_counts_for(result, value, property_dictionary, entry, dictionary, possibly)
+               for value in _values(result, node, path, property_dictionary) | linked)
+
+
+def _within_qualified_maxima(result, node, path, property_dictionary, candidate, dictionary, linked):
+    """
+    Whether another value of the property keeps every count of a qualified cardinality constraint at its maximum, also
+    if the unfinished entities among the values that can count do.
+    """
     for entry in property_dictionary.get("qualified", []):
         if entry["max"] is None:
             continue
-        siblings = [other for other in property_dictionary["qualified"] if other is not entry]
-        if (qualified_value_conforms(result, candidate, entry, siblings, dictionary) is True
-                and _counted_values(result, node, path, property_dictionary, entry, dictionary) >= int(entry["max"])):
+        if (_counts_for(result, candidate, property_dictionary, entry, dictionary, possibly=True)
+                and _counted_values(result, node, path, property_dictionary, entry, dictionary, linked, possibly=True)
+                >= int(entry["max"])):
             return False
     return True
+
+
+def _counting_value_at_limit(result, node, key, property_dictionary, current, entry, constraints, ancestors, dictionary,
+                             linked):
+    """
+    The next value of a property of node that counts for one of its qualified cardinality constraints (an entry of
+    "qualified"; constraints: all those on the value, see _part_constraints), if the recursion is at its limit for it
+    (see _earlier_entities): an earlier entity that counts and has room (see _earlier_value), or else a finished entity
+    of the subgraph (see _can_take; only for a path of one step), or None to generate a new one. If the shape occurs
+    REUSE_LIMIT times on the path, any entity that counts is used, with a warning. So a new one is generated there only
+    if there is none, and it is one that counts for the values further down, so generation ends.
+    current: the property, realized for the steps through which the value is reached (see _value_property).
+    """
+    shape = _value_shape(_qualified_value_shape(current, entry), dictionary)
+    earlier = _earlier_entities(ancestors, shape, node)
+    if earlier is None:
+        return None
+    siblings = [other for other in property_dictionary["qualified"] if other is not entry]
+    existing = _values(result, node, key, property_dictionary) | linked
+    earlier = [entity for entity in earlier
+               if entity not in existing and _counts_when_finished(entity, constraints, entry, siblings)]
+    finished = [entity for entity, record in _SUBGRAPH.items()
+                if record.get("counted") == constraints and entity not in existing]
+    if not earlier and not finished:
+        return None
+    counting = earlier + finished
+
+    def allowed(entity):
+        return _within_qualified_maxima(result, node, key, property_dictionary, entity, dictionary, linked)
+
+    earlier = list(filter(allowed, earlier))
+    steps, record = _steps(current), _UNFINISHED[node]
+    if (not any(_has_room(entity, _reverse_steps(current)) for entity in earlier) and len(steps or ()) == 1
+            and _other_properties_allow_links(current, record["properties"])):
+        (predicate, inverse), = steps
+        pending = _pending_links()
+        finished = [entity for entity in filter(allowed, finished)
+                    if _can_take(result, entity, _SUBGRAPH[entity], (predicate, not inverse), node, record["classes"],
+                                 record["names"], pending)]
+        if finished:
+            return random.choice(finished)
+    chosen = _earlier_value(earlier, current, ancestors, shape)
+    if chosen is None and sum(name == shape for name, _ in ancestors) >= REUSE_LIMIT:
+        chosen = counting[0]
+        warnings.warn(f"At the recursion limit, an earlier entity of {shape.n3()} is used as another value of "
+                      f"{property_dictionary.get(SH.path)} that counts for its sh:qualifiedValueShape, although it can "
+                      f"break another constraint, so the generated data may not conform.", stacklevel=2)
+        _count_value(chosen, _reverse_steps(current))
+    return chosen
 
 
 def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictionary,
@@ -1808,10 +1943,10 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             _link_to_shape(result, entity, name, linked)
         return typed(entity)
 
-    # With closure, the entities of the subgraph can be the values of other entities' properties (see _closure_value)
+    # The entities of the subgraph can be the values of other entities' properties (see _SUBGRAPH)
     names = ([shape_name] if shape_name else []) + class_shapes
     closing = getattr(result, "close", False)
-    if closing and (names or classes) and not sh_in:
+    if (names or classes) and not sh_in:
         _SUBGRAPH[node] = {"names": names, "classes": classes, "properties": properties or {},
                            "restricted": bool(xone_lists or negated_shapes),
                            "closed": Literal(True) in parameter_values(shape_dictionary, SH.closed)}
@@ -1822,7 +1957,8 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
         # sh:node gets it from the value of the property shape). The property of this node with these steps
         # already has that entity as a value once the two are linked, so it counts as one of its values (see _counts).
         incoming = incoming or _incoming(parent, shape_dictionary)
-        unfinished = _UNFINISHED[node] = {"properties": properties, "incoming": incoming, "values": {}, "planned": set()}
+        unfinished = _UNFINISHED[node] = {"properties": properties, "incoming": incoming, "classes": classes,
+                                          "names": names, "values": {}, "planned": set()}
         # A property whose path is the start of the sequence path of another property (e.g. ^ex:hosts of
         # ^ex:hosts/^ex:alarmOn) is generated first: the intermediate nodes of the other's values are its values
         prefixes = _prefix_properties(properties)
@@ -1897,30 +2033,45 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             # Qualified cardinality constraints (sh:qualifiedValueShape): first the values that count for them (from
             # the property shape combined with the qualified shape; for disjoint shapes, values that do not conform to
             # a sibling shape), as many as sh:qualifiedMinCount requires. They are values of the property as well.
-            qualified = value.get("qualified", []) if earlier is None else []
+            # Their shape can come from the qualified shape, so the recursion can be at its limit for them alone (see
+            # _counting_value_at_limit).
+            qualified = value.get("qualified", [])
+            linked = {incoming[0]} if linked_back else set()
             for entry in qualified:
                 siblings = [other for other in qualified if other is not entry]
                 value_shape = _qualified_value_shape(value, entry)
-                missing = int(entry["min"] or 0) - _counted_values(result, node, key, value, entry, dictionary)
+                missing = int(entry["min"] or 0) - _counted_values(result, node, key, value, entry, dictionary, linked)
                 for i in range(max(missing, 0)):
                     current = (_value_property(value, key, properties, result, node, dictionary) if alternatives
                                else value)
                     if current is None:
                         break
                     current_shape = value_shape if current is value else _qualified_value_shape(current, entry)
+                    constraints = _part_constraints(current_shape)
+                    generated_prop = _counting_value_at_limit(result, node, key, value, current, entry, constraints,
+                                                              ancestors, dictionary, linked)
+                    if generated_prop is not None:
+                        _add_value(result, node, key, current, generated_prop, batchID, prefixes.get(key, ()), incoming)
+                        count -= 1
+                        continue
+                    unfinished["counting"] = constraints
                     generated_prop = _generate_value_until(
                         lambda: dictionary_to_rdf_graph(current_shape, None, result, node, dictionary,
                                                         property_pair_constraint_components, sh_class, batchID,
                                                         ancestors=ancestors),
                         lambda candidate: (qualified_value_conforms(result, candidate, entry, siblings, dictionary)
                                            is not False
-                                           and _within_qualified_maxima(result, node, key, value, candidate, dictionary)),
-                        result, batchID)
+                                           and _within_qualified_maxima(result, node, key, value, candidate, dictionary,
+                                                                        linked)),
+                        result, batchID, unfinished, constraints)
+                    unfinished["counting"] = None
                     if generated_prop is None:
                         warnings.warn(f"No value of {value.get(SH.path)} that counts for its sh:qualifiedValueShape "
                                       f"was found.",
                                       stacklevel=2)
                         break
+                    if generated_prop in _SUBGRAPH:
+                        _SUBGRAPH[generated_prop]["counted"] = constraints
                     _add_value(result, node, key, current, generated_prop, batchID, prefixes.get(key, ()), incoming)
                     count -= 1
 
@@ -1955,9 +2106,19 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                 if reused is None:
                     reused = _linked_entity(result, node, key, current, properties, classes, names, incoming)
                 if reused is None and earlier is not None:
-                    if closing or _REUSE["probability"]:  # closure or reuse can have used an earlier entity already
+                    # closure, reuse or a qualified cardinality constraint can have used an earlier entity already
+                    if closing or _REUSE["probability"] or qualified:
                         existing = _values(result, node, key, current)
                         earlier = [entity for entity in earlier if entity not in existing]
+                    if qualified:
+                        allowed = [entity for entity in earlier if _within_qualified_maxima(
+                            result, node, key, value, entity, dictionary, linked)]
+                        if allowed or sum(shape == value_shape_name for shape, _ in ancestors) < REUSE_LIMIT:
+                            earlier = allowed
+                        elif earlier:
+                            warnings.warn(f"At the recursion limit, any earlier entity of {value_shape_name.n3()} as "
+                                          f"another value of {value.get(SH.path)} can exceed its sh:qualifiedMaxCount; "
+                                          f"one is used anyway, so the generated data may not conform.", stacklevel=2)
                     reused = _earlier_value(earlier, current, ancestors, value_shape_name,
                                             _repeat_check(result, node, current) if closing else None)
                 if reused is not None:
@@ -1968,8 +2129,9 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                         lambda: dictionary_to_rdf_graph(current, None, result, node, dictionary,
                                                         property_pair_constraint_components, sh_class, batchID,
                                                         ancestors=ancestors),
-                        lambda candidate: _within_qualified_maxima(result, node, key, current, candidate, dictionary),
-                        result, batchID)
+                        lambda candidate: _within_qualified_maxima(result, node, key, current, candidate, dictionary,
+                                                                   linked),
+                        result, batchID, unfinished, _part_constraints(current))
                 else:
                     generated_prop = dictionary_to_rdf_graph(current, None, result, node, dictionary,
                                                              property_pair_constraint_components, sh_class, batchID,
@@ -2138,6 +2300,7 @@ def generate_rdf_graphs_from_dictionary(shapes_graph, dictionary, number_of_samp
                 if reuse and batches > 1 and key in plan.link_targets and iri is not None:
                     result_graph.linkable_entities[iri] = LinkTarget(key, first_index + i + 1, plan.classes(key))
     finally:
+        _SUBGRAPH.clear()
         _NESTED_NAMES.update(names=None, offsets={}, batch=1, batches=1, numbers={})
         _REUSE.update(probability=0.0, plan=None, total=0, base_iri=None)
 
