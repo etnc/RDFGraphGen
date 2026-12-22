@@ -64,6 +64,10 @@ COMPONENTS = [
      "ex:x ex:p 1 . ex:y ex:q ex:x .", "ex:x ex:p 1, 2 . ex:y ex:q ex:x ."),
     ("one-or-more-path", "sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:maxCount 2 ]",
      "ex:x ex:p ex:y . ex:y ex:p 1 .", "ex:x ex:p ex:y . ex:y ex:p ex:z . ex:z ex:p 1 ."),
+    ("zero-or-one-path", "sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:class ex:C ; sh:maxCount 2 ]",
+     "ex:x a ex:C ; ex:p ex:y . ex:y a ex:C ; ex:p 1 .", "ex:x a ex:D ; ex:p ex:y . ex:y a ex:C ."),
+    ("zero-or-more-path", "sh:property [ sh:path [ sh:zeroOrMorePath ex:p ] ; sh:minCount 3 ]",
+     "ex:x ex:p ex:y . ex:y ex:p 1 .", "ex:x ex:p ex:y . ex:z ex:p 1 ."),
     ("and", "sh:and ( [ sh:property [ sh:path ex:a ; sh:minCount 1 ] ] [ sh:property [ sh:path ex:b ; sh:minCount 1 ] ] )",
      "ex:x ex:a 1 ; ex:b 1 .", "ex:x ex:a 1 ."),
     ("or", "sh:or ( [ sh:property [ sh:path ex:a ; sh:minCount 1 ] ] [ sh:property [ sh:path ex:b ; sh:minCount 1 ] ] )",
@@ -105,7 +109,6 @@ COMPONENTS = [
 
 NOT_CHECKED = [
     ("closed", "sh:closed true ; sh:property [ sh:path ex:p ]", "ex:x ex:p 1 ."),
-    ("unsupported-path", "sh:property [ sh:path [ sh:zeroOrMorePath ex:a ] ; sh:minCount 1 ]", "ex:x ex:a 1 ."),
 ]
 
 T_SHAPE = "ex:T a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ."
@@ -116,7 +119,7 @@ def check(constraints, data):
     shapes = parse_turtle(f"ex:S a sh:NodeShape ; sh:targetNode ex:x ; {constraints} . {T_SHAPE}")
     graph = Graph().parse(data=PREFIXES + data, format="turtle")
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # unsupported paths
+        warnings.simplefilter("ignore")
         dictionary = generate_dictionary_from_shapes_graph(shapes)
     result = conforms(graph, URIRef(EX + "x"), dictionary[URIRef(EX + "S")], dictionary)
     return result, pyshacl.validate(graph, shacl_graph=shapes)[0]
@@ -136,6 +139,20 @@ def test_the_checker_agrees_with_pyshacl(constraints, data, expected):
 @pytest.mark.parametrize("constraints, data", [pytest.param(c, d, id=name) for name, c, d in NOT_CHECKED])
 def test_what_the_checker_does_not_check_is_unknown(constraints, data):
     assert check(constraints, data)[0] is None
+
+
+def test_a_shape_with_a_property_that_was_skipped_is_unknown():
+    # a blank node that is not a property path (which pySHACL does not accept)
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:property [ sh:path ex:a ; sh:minCount 1 ] ;
+            sh:property [ sh:path [ ex:noOperator ex:b ] ; sh:minCount 1 ] .
+    """)
+    with pytest.warns(UserWarning, match="is not a SHACL property path"):
+        dictionary = generate_dictionary_from_shapes_graph(shapes)
+    shape = dictionary[URIRef(EX + "S")]
+    graph = parse_turtle("ex:x ex:a 1 .")
+    assert conforms(graph, URIRef(EX + "x"), shape, dictionary) is None
+    assert conforms(graph, URIRef(EX + "y"), shape, dictionary) is False  # whatever the skipped property requires
 
 
 def test_a_shape_that_is_not_defined_has_no_constraints():

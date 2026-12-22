@@ -1,10 +1,11 @@
 import math
 import warnings
+from copy import deepcopy
 from datetime import date, timedelta
 from decimal import Decimal
 
 from rdflib import SH, RDF, RDFS, XSD, BNode, URIRef, Namespace, Literal
-from rdflib.paths import AlternativePath, InvPath, MulPath, OneOrMore, SequencePath
+from rdflib.paths import AlternativePath, InvPath, MulPath, OneOrMore, SequencePath, ZeroOrMore, ZeroOrOne
 
 SCH = Namespace("http://schema.org/")
 
@@ -106,10 +107,15 @@ def property_key(property_dictionary):
     return tuple(steps) if steps else property_dictionary.get(SH.path)
 
 
+# The constraints that only literals satisfy
+LITERAL_PARAMETERS = (SH.datatype, SH.languageIn, SH.minInclusive, SH.minExclusive, SH.maxInclusive, SH.maxExclusive)
+
+
 def requires_literal_values(property_dictionary):
     """Whether a property shape requires its values (or one of them, sh:hasValue) to be literals."""
     in_values = property_dictionary.get(URIRef(SH['in']))
-    return (property_dictionary.get(SH.datatype) is not None or property_dictionary.get(SH.nodeKind) == SH.Literal
+    return (any(property_dictionary.get(parameter) is not None for parameter in LITERAL_PARAMETERS)
+            or property_dictionary.get(SH.nodeKind) == SH.Literal
             or any(isinstance(v, Literal) for v in parameter_values(property_dictionary, SH.hasValue))
             or bool(in_values and all(isinstance(v, Literal) for v in in_values)))
 
@@ -135,8 +141,9 @@ def path_choices(path, shapes_graph):
     path_steps) of each sequence of predicates that reaches its values, e.g. ( ex:a [ sh:alternativePath ( ex:b ex:c
     ) ] ) gives [[(ex:a, False), (ex:b, False)], [(ex:a, False), (ex:c, False)]]. A one-or-more path
     (sh:oneOrMorePath) gives those of one repetition: the values that are generated are reached through it, and those
-    reached through more repetitions are values too (see path_expression). Returns None for paths with other operators
-    (zero-or-more and zero-or-one paths).
+    reached through more repetitions are values too (see path_expression). A zero-or-one or zero-or-more path
+    (sh:zeroOrOnePath, sh:zeroOrMorePath) also gives [], no steps: the node itself is one of its values (see
+    constraints_on_the_node). Returns None for a blank node that is not a property path.
     """
     if isinstance(path, URIRef):
         return [[(path, False)]]
@@ -160,6 +167,11 @@ def path_choices(path, shapes_graph):
     repeated = shapes_graph.value(path, SH.oneOrMorePath)
     if repeated is not None:
         return path_choices(repeated, shapes_graph)
+    for operator in (SH.zeroOrOnePath, SH.zeroOrMorePath):
+        optional = shapes_graph.value(path, operator)
+        if optional is not None:
+            optional_choices = path_choices(optional, shapes_graph)
+            return None if optional_choices is None else _distinct([[]] + optional_choices)
     inverse = shapes_graph.value(path, SH.inversePath)
     if inverse is not None:
         inverse_choices = path_choices(inverse, shapes_graph)
@@ -191,38 +203,113 @@ def path_expression(path, shapes_graph):
     if inverse is not None:
         element = path_expression(inverse, shapes_graph)
         return None if element is None else InvPath(element)
-    repeated = shapes_graph.value(path, SH.oneOrMorePath)
-    if repeated is not None:
-        element = path_expression(repeated, shapes_graph)
-        return None if element is None else MulPath(element, OneOrMore)
+    for operator, modifier in ((SH.oneOrMorePath, OneOrMore), (SH.zeroOrMorePath, ZeroOrMore),
+                               (SH.zeroOrOnePath, ZeroOrOne)):
+        repeated = shapes_graph.value(path, operator)
+        if repeated is not None:
+            element = path_expression(repeated, shapes_graph)
+            return None if element is None else MulPath(element, modifier)
     return None
+
+
+def steps_expression(choices):
+    """The path that reaches a value through one of these sequences of steps (see path_choices) as an rdflib path."""
+    paths = [SequencePath(*(InvPath(predicate) if inverse else predicate for predicate, inverse in steps))
+             for steps in choices]
+    return paths[0] if len(paths) == 1 else AlternativePath(*paths)
 
 
 def path_repetition(path, shapes_graph):
     """
-    The one-or-more path at the end of a property path, e.g. ex:b+ for ( ex:a [ sh:oneOrMorePath ex:b ] ): the nodes
-    that it reaches from a value are values of the path too. As the path of a property shape (sh:path, and
-    path_choices and path_expression, see those), or None if the path does not end with one (or with one inside
-    another operator than a sequence path, e.g. in an alternative).
+    The one-or-more path at the end of a property path, e.g. ex:b+ for ( ex:a [ sh:oneOrMorePath ex:b ] ), and also
+    for ( ex:a [ sh:zeroOrMorePath ex:b ] ): the nodes that it reaches from a value are values of the path too. As the
+    path of a property shape (sh:path, and path_choices and path_expression, see those), or None if the path does not
+    end with one (or with one inside another operator than a sequence or zero-or-one path, e.g. in an alternative).
     """
     if isinstance(path, URIRef):
         return None
     if (path, RDF.first, None) in shapes_graph:  # sequence path
         elements = get_list_from_shacl_list(path, shapes_graph)
         return path_repetition(elements[-1], shapes_graph) if elements else None
-    # a one-or-more path, or the inverse of one: [ sh:inversePath [ sh:oneOrMorePath ex:p ] ] is ^ex:p repeated
+    optional = shapes_graph.value(path, SH.zeroOrOnePath)
+    if optional is not None:
+        return path_repetition(optional, shapes_graph)
+    # a repeated path, or the inverse of one: [ sh:inversePath [ sh:oneOrMorePath ex:p ] ] is ^ex:p repeated
     inverse = shapes_graph.value(path, SH.inversePath)
-    if shapes_graph.value(path if inverse is None else inverse, SH.oneOrMorePath) is None:
+    operator_node = path if inverse is None else inverse
+    repeated = next((shapes_graph.value(operator_node, operator) for operator in (SH.oneOrMorePath, SH.zeroOrMorePath)
+                     if shapes_graph.value(operator_node, operator) is not None), None)
+    expression = None if repeated is None else path_expression(repeated, shapes_graph)
+    if expression is None:
         return None
-    choices, expression = path_choices(path, shapes_graph), path_expression(path, shapes_graph)
-    return None if choices is None or expression is None else {
-        SH.path: path, "path_choices": choices, "path_expression": expression}
+    expression = MulPath(expression, OneOrMore)
+    return {SH.path: path, "path_choices": [steps for steps in path_choices(path, shapes_graph) if steps],
+            "path_expression": expression if inverse is None else InvPath(expression)}
 
 
 def warn_unsupported_path(path, shapes_graph):
-    warnings.warn(f"The property path {path_to_text(path, shapes_graph)} is not supported yet (only predicate, "
-                  f"sequence, inverse, alternative and one-or-more paths are); the property is not generated.",
-                  stacklevel=2)
+    warnings.warn(f"The property path {path_to_text(path, shapes_graph)} is not a SHACL property path (an IRI, a list "
+                  f"of paths, or a blank node with a path operator, e.g. sh:inversePath); the property is not "
+                  f"generated.", stacklevel=2)
+
+
+# The constraints on each value that a node which is not a literal can satisfy (see constraints_on_the_node)
+NODE_PARAMETERS = (URIRef(SH["class"]), SH.nodeKind, SH.node, SH.pattern, SH.flags, SH.minLength, SH.maxLength,
+                   SH["and"], SH["or"], SH.xone, SH["not"])
+
+
+def _has_the_node_as_a_value(property_dictionary):
+    """Whether the path of an (active) property shape has the node itself as one of its values (see path_choices)."""
+    return ([] in property_dictionary.get("path_choices", [])
+            and property_dictionary.get(SH.deactivated) != Literal(True))
+
+
+def constraints_on_the_node(property_dictionary):
+    """
+    For a property whose path has the node itself as one of its values (a zero-or-one or zero-or-more path, see
+    path_choices): its constraints on each value, as a node shape. The node must satisfy them, since it is a value, so
+    a node shape with the property requires the same with and without them, and with them its entities are generated to
+    satisfy them (e.g. to have the class of sh:class). Without those that only literals satisfy, and without sh:in
+    (see warn_if_the_node_cannot_be_a_value). An empty dictionary for other paths.
+    """
+    if not _has_the_node_as_a_value(property_dictionary):
+        return {}
+    constraints = {key: value for key, value in property_dictionary.items() if key in NODE_PARAMETERS + ("properties",)}
+    constraints["values"] = {key: list(values) for key, values in property_dictionary.get("values", {}).items()
+                             if key in NODE_PARAMETERS}
+    if constraints.get(SH.nodeKind) == SH.Literal:
+        del constraints[SH.nodeKind], constraints["values"][SH.nodeKind]
+    for parameter in (SH["and"], SH["or"], SH.xone):
+        # a node does not conform to a shape for literals, so those cannot be its choice
+        lists = [[shape for shape in shapes if shape.get(SH.path) is not None or not requires_literal_values(shape)]
+                 for shapes in constraints["values"].pop(parameter, [])]
+        constraints.pop(parameter, None)
+        lists = [shapes for shapes in lists if shapes]
+        if lists:
+            constraints[parameter] = lists[0]
+            constraints["values"][parameter] = lists
+    return deepcopy(constraints)
+
+
+def warn_if_the_node_cannot_be_a_value(property_dictionary, shapes_graph):
+    """
+    Warn if a property whose path has the node itself as one of its values (see constraints_on_the_node) has
+    constraints that the node cannot satisfy, since it is not a literal, or is not generated to satisfy (sh:in).
+    """
+    if not _has_the_node_as_a_value(property_dictionary):
+        return
+    names = [parameter.n3(shapes_graph.namespace_manager) for parameter in LITERAL_PARAMETERS + (URIRef(SH["in"]),)
+             if property_dictionary.get(parameter) is not None]
+    if property_dictionary.get(SH.nodeKind) == SH.Literal:
+        names.append("sh:nodeKind")
+    names += [parameter.n3(shapes_graph.namespace_manager) for parameter in (SH["and"], SH["or"], SH.xone)
+              if any(all(shape.get(SH.path) is None and requires_literal_values(shape) for shape in shapes)
+                     for shapes in parameter_values(property_dictionary, parameter))]
+    if names:
+        warnings.warn(f"The node itself is one of the values of the property path "
+                      f"{path_to_text(property_dictionary[SH.path], shapes_graph)}, so {', '.join(names)} must hold "
+                      f"for the node too; it is not generated to satisfy {'it' if len(names) == 1 else 'them'}, so the "
+                      f"generated data cannot conform.", stacklevel=2)
 
 
 # The SHACL path operators: each is the predicate of a blank node in a property path, e.g. [ sh:inversePath ex:p ]
@@ -683,8 +770,7 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
             # Handle SH:path property and nested shapes
             property_path = next(shapes_graph.objects(o, SH.path))
             if not isinstance(property_path, URIRef) and path_choices(property_path, shapes_graph) is None:
-                # a complex property path other than sequence, inverse, alternative and one-or-more paths (e.g. a
-                # zero-or-more path): not supported yet, so the property is skipped (writing the path as a predicate
+                # a blank node that is not a property path: the property is skipped (writing the path as a predicate
                 # would be invalid RDF)
                 warn_unsupported_path(property_path, shapes_graph)
                 shape_dictionary["unsupported"] = True  # its conformance cannot be checked (see checker.py)
@@ -736,8 +822,9 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
                     shape_dictionary["path_steps"] = steps
                     warn_if_path_operators_are_steps(o, shapes_graph)
                 elif choices is not None:
-                    # a path with alternatives or a one-or-more path: each value is reached through the steps of one
-                    # of them (of one repetition), and rdflib gives the values of the whole path
+                    # a path with alternatives, or a one-or-more, zero-or-more or zero-or-one path: each value is
+                    # reached through the steps of one of them (of one repetition; the node itself through none), and
+                    # rdflib gives the values of the whole path
                     shape_dictionary["path_choices"] = choices
                     shape_dictionary["path_expression"] = path_expression(o, shapes_graph)
                     repetition = path_repetition(o, shapes_graph)
@@ -745,7 +832,7 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
                         shape_dictionary["path_repeat"] = repetition
                     warn_if_path_operators_are_steps(o, shapes_graph)
                 else:
-                    # a property shape used in sh:and, sh:or or sh:xone with an unsupported path (see above)
+                    # a property shape used in sh:and, sh:or or sh:xone without a property path (see above)
                     warn_unsupported_path(o, shapes_graph)
 
             # a parameter can have several values (e.g. sh:class ex:A, ex:B), which must all hold
@@ -754,6 +841,10 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
     # Add properties dictionary only if the node has properties
     if bool(sh_properties):
         shape_dictionary["properties"] = sh_properties
+        # the node is itself a value of a zero-or-one or zero-or-more path, so it must satisfy the constraints of such
+        # a property on each value
+        for constraints in [constraints_on_the_node(prop) for prop in sh_properties.values()]:
+            merge_shape_dictionaries(shape_dictionary, constraints)
 
     # Fix dependencies caused by Property Pair Constraint Components
     for d in property_pair_constraint_components:
@@ -808,6 +899,7 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
         }]
 
     warn_if_literal_values_are_required(shape_dictionary, shapes_graph)
+    warn_if_the_node_cannot_be_a_value(shape_dictionary, shapes_graph)
     return shape_dictionary
 
 

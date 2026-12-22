@@ -56,14 +56,17 @@ def _partners(shape_dictionary):
 def _branch_as_node_shape(branch):
     """
     A shape of sh:and, sh:or or sh:xone, to be combined with a node shape: a property shape becomes a property of
-    the node. Returns None for a property shape with a path that is not supported yet (the parser warns).
+    the node (and its constraints apply to the node too, if the node is a value, see constraints_on_the_node). Returns
+    None for a property shape without a property path (the parser warns).
     """
     sh_path = branch.get(SH.path)
     if sh_path is None:
         return branch
     if not isinstance(sh_path, URIRef) and not branch.get("path_steps") and not branch.get("path_choices"):
         return None
-    return {"properties": {property_key(branch): branch}}
+    node_shape = {"properties": {property_key(branch): branch}}
+    merge_shape_dictionaries(node_shape, constraints_on_the_node(branch))
+    return node_shape
 
 
 def _ends_with_inverse_step(property_dictionary):
@@ -139,21 +142,21 @@ def _steps(property_dictionary):
 def _realizations(property_dictionary):
     """
     The sequences of steps through which the values of a property are reached (see path_choices): one, unless its path
-    has alternatives.
+    has alternatives. [] is the node itself, a value of a zero-or-one or zero-or-more path.
     """
     return property_dictionary.get("path_choices") or [_steps(property_dictionary)]
 
 
-# The constraints of a property that do not hold for some of its values: sh:minCount, sh:hasValue, sh:equals and the
-# qualified cardinality constraints, which are about all of them, and the path
+# The constraints of a property that are about all of its values, not about each: sh:minCount, sh:maxCount (see
+# _shared_room), sh:hasValue, sh:equals and the qualified cardinality constraints, and the path
 _WHOLE_SET_KEYS = {SH.path, "path_steps", "path_choices", "path_expression", "path_repeat", "minimal", SH.minCount,
-                   SH.hasValue, SH.equals, "qualified", "depends_on", "unsupported"}
+                   SH.maxCount, SH.hasValue, SH.equals, "qualified", "depends_on", "unsupported"}
 
 
 def _part_constraints(property_dictionary):
     """
     The constraints of a property that the values reached through one of the sequences of steps of its path must
-    satisfy too, since they are some of its values: its constraints on each value, and sh:maxCount.
+    satisfy too, since they are some of its values: its constraints on each value.
     """
     kept = {key: value for key, value in property_dictionary.items() if key not in _WHOLE_SET_KEYS | {"values"}}
     kept["values"] = {key: value for key, value in property_dictionary.get("values", {}).items()
@@ -176,31 +179,48 @@ def _with_overlapping_properties(property_dictionary, key, properties):
     combined = deepcopy(property_dictionary)
     for other in others:
         merge_shape_dictionaries(combined, _part_constraints(other))
-        combined = _with_repetition(combined, other)
+        combined = _with_continuation(combined, other, steps)
     return combined
 
 
-def _with_repetition(property_dictionary, other, room=None):
+def _continuation(property_dictionary, steps):
     """
-    A property whose values are values of a property of the node whose path ends with a one-or-more path, e.g. ex:p+
-    (other, possibly the property itself; see path_repetition): the nodes that this path reaches from a value are
-    values of the other property too. So, if the values are entities, which can have values of their own, they get
+    The path from a value of a property, reached through these steps, to other nodes that are values of the property
+    too, as the path of a property shape (see path_choices): the one-or-more path at the end of its path (see
+    path_repetition), or else the rest of its longer sequences of steps that start with these, e.g. ex:b for a value
+    reached through ex:a of ( ex:a [ sh:zeroOrOnePath ex:b ] ). None if there is none.
+    """
+    repetition = property_dictionary.get("path_repeat")
+    if repetition is not None:
+        return dict(repetition, path_repeat=repetition)
+    rest = [longer[len(steps):] for longer in property_dictionary.get("path_choices", ())
+            if len(longer) > len(steps) and longer[:len(steps)] == steps]
+    if not rest:
+        return None
+    return {SH.path: property_dictionary[SH.path], "path_choices": rest, "path_expression": steps_expression(rest)}
+
+
+def _with_continuation(property_dictionary, other, steps, room=None):
+    """
+    A property whose values are values of a property of the node (other, possibly the property itself), reached through
+    these steps, whose path goes on from them (see _continuation), e.g. ex:p+: the nodes that it reaches from a value
+    are values of the other property too. So, if the values are entities, which can have values of their own, they get
     that path as a property with the constraints of the other property on each value, so that those values, and their
     values in turn, satisfy them. It is "minimal": it gets only the values that its sh:minCount requires (none, unless
     a shape of the entity requires some), and it allows no more than the other property has room for (sh:maxCount;
-    room: how many values the other property can get besides this one, see _value_property). The property itself for
+    room: how many values the other property can get besides this one, see _with_room). The property itself for
     other values (e.g. literals).
     """
-    repetition = other.get("path_repeat")
-    if repetition is None or not (property_dictionary.get(SH.node) is not None or property_dictionary.get("properties")
-                                  or parameter_values(property_dictionary, URIRef(SH['class']))):
+    continuation = _continuation(other, steps)
+    if continuation is None or not (property_dictionary.get(SH.node) is not None
+                                    or property_dictionary.get("properties")
+                                    or parameter_values(property_dictionary, URIRef(SH['class']))):
         return property_dictionary
-    inherited = _part_constraints(other)  # (with the sh:maxCount of the other property, if it has one)
-    inherited.update(deepcopy(repetition), path_repeat=repetition, minimal=True)
+    inherited = _part_constraints(other)
+    inherited.update(deepcopy(continuation), minimal=True)
     inherited[SH.minCount] = Literal(0)
     if room is not None:
-        inherited[SH.maxCount] = Literal(max(room, 0))
-        inherited["values"][SH.maxCount] = [inherited[SH.maxCount]]
+        inherited[SH.maxCount] = Literal(room)
     combined = deepcopy(property_dictionary)
     merge_shape_dictionaries(combined, {"properties": {property_key(inherited): inherited}})
     return combined
@@ -224,33 +244,69 @@ def _value_property(property_dictionary, key, properties, result, node, dictiona
     _with_overlapping_properties). For a path with alternatives, the value is reached through one of its sequences of
     steps, chosen at random, and the property is realized for it (see _realized); None if none can be used (see
     _choice_allowed). constant: the value, if it is given (sh:hasValue). None too if the value would be one too many
-    for a property that ends with a one-or-more path (see _with_repetition).
+    for a property whose path goes on from it (see _with_room).
     """
     choices = property_dictionary.get("path_choices")
-    current = property_dictionary
-    if choices is not None:
-        literal = requires_literal_values(property_dictionary) if constant is None else isinstance(constant, Literal)
-        choices = [steps for steps in choices if not (literal and steps[-1][1])
-                   and _choice_allowed(steps, key, properties, result, node, dictionary, constant)]
-        if not choices:
-            return None
-        current = _with_overlapping_properties(_realized(property_dictionary, random.choice(choices)), key, properties)
-    if not any("path_repeat" in prop for prop in properties.values()):
-        return current
-    # the properties that end with a one-or-more path, whose values the value is one of (it is reached through one
-    # repetition of the path; the other properties are combined with them already, see _with_overlapping_properties):
-    # under sh:maxCount, the value and the nodes that the path reaches from it count
-    steps = _steps(current)
+    if choices is None:
+        return _with_room(property_dictionary, key, properties, result, node, dictionary)
+    literal = requires_literal_values(property_dictionary) if constant is None else isinstance(constant, Literal)
+    choices = [steps for steps in choices if steps and not (literal and steps[-1][1])
+               and _choice_allowed(steps, key, properties, result, node, dictionary, constant)]
+    while choices:
+        steps = random.choice(choices)
+        current = _with_overlapping_properties(_realized(property_dictionary, steps), key, properties)
+        current = _with_room(current, key, properties, result, node, dictionary)
+        if current is not None:
+            return current
+        choices.remove(steps)
+    return None
+
+
+def _with_room(property_dictionary, key, properties, result, node, dictionary):
+    """
+    The property shape that the next value of a property of node is generated from, with the properties of the node
+    (properties, with their keys) whose values it is one of and whose path goes on from it (see _with_continuation):
+    under sh:maxCount, the value and the nodes that the path reaches from it count, so None if there is no room for
+    the value and those that it needs (see _needed_values). (Without sh:maxCount, the other properties are combined
+    with the property already, see _with_overlapping_properties.)
+    """
+    steps, current = _steps(property_dictionary), property_dictionary
     for other_key, other in properties.items():
-        if "path_repeat" in other and steps in _realizations(other):
-            room = None
-            if SH.maxCount in other:
-                room = int(other[SH.maxCount]) - len(_values(result, node, other_key, other)) - 1
-                if room < 0:
-                    return None
-            if other_key == key or room is not None:
-                current = _with_repetition(current, other, room)
+        continuation = _continuation(other, steps) if steps in _realizations(other) else None
+        if continuation is None:
+            continue
+        room = None
+        if SH.maxCount in other:
+            room = int(other[SH.maxCount]) - len(_values(result, node, other_key, other)) - 1
+            if room < _needed_values(property_dictionary, continuation, dictionary):
+                return None
+        if other_key == key or room is not None:
+            current = _with_continuation(current, other, steps, room)
     return current
+
+
+def _needed_values(property_dictionary, continuation, dictionary, seen=()):
+    """
+    The number of nodes that a path (continuation, see _continuation) reaches at least from an entity that is a value
+    of a property: the values that the shapes of the entity require (sh:minCount) for its properties that the path goes
+    through, and those that these values need in turn (seen: the shapes on the way; a shape that needs entities of its
+    own is counted once, since only a cycle ends such a chain).
+    """
+    names = [name for parameter in (SH.node, URIRef(SH['class']))
+             for name in parameter_values(property_dictionary, parameter)]
+    if names in seen:
+        return 0
+    entity = {key: value for key, value in property_dictionary.items()
+              if key in (SH.node, URIRef(SH['class']), "properties")}
+    entity["values"] = {key: value for key, value in property_dictionary.get("values", {}).items() if key in entity}
+    entity = _combined_shape(entity, dictionary, None, _value_targets(property_dictionary, dictionary))
+    needed = 0
+    for prop in (entity.get("properties") or {}).values():
+        steps, required = _steps(prop), int(prop.get(SH.minCount, 0))
+        if required and steps in continuation["path_choices"]:
+            further = _continuation(continuation, steps)
+            needed += required * (1 + (_needed_values(prop, further, dictionary, seen + (names,)) if further else 0))
+    return needed
 
 
 def _choice_allowed(steps, key, properties, result, node, dictionary, constant):
@@ -260,13 +316,14 @@ def _choice_allowed(steps, key, properties, result, node, dictionary, constant):
     _value_property). If they are the path of another property of node, the value is a value of that one too, so it
     needs room for another value (sh:maxCount), and a given value (constant) must satisfy its constraints on each value
     (the values that are generated are generated from them). The intermediate nodes of the steps are fresh nodes, so the
-    steps cannot pass through the path of another property: the node would be a value of that one too.
+    steps cannot pass through the path of another property, or through another alternative: the node would be a value
+    of it too.
     """
     for other_key, other in properties.items():
-        if other_key == key:
-            continue
         for other_steps in _realizations(other):
             if other_steps == steps:
+                if other_key == key:
+                    continue
                 if (SH.maxCount in other
                         and len(_values(result, node, other.get(SH.path), other)) >= int(other[SH.maxCount])):
                     return False
@@ -275,6 +332,26 @@ def _choice_allowed(steps, key, properties, result, node, dictionary, constant):
             elif other_steps and len(other_steps) < len(steps) and steps[:len(other_steps)] == other_steps:
                 return False
     return True
+
+
+def _shared_room(property_dictionary, key, properties, result, node, planned, incoming):
+    """
+    How many values a property of node can still get (key, properties: see _with_overlapping_properties) as far as the
+    properties whose path has its path as an alternative are concerned, e.g. ex:a|ex:b for ex:a (None if they have no
+    sh:maxCount): their values are also those of the other alternatives, so the values that are there count, and those
+    that the properties that are not generated yet (not in planned) need keep their room. incoming: see _counts.
+    """
+    steps, rooms = _steps(property_dictionary), []
+    for other in properties.values():
+        choices = [choice for choice in other.get("path_choices", ()) if choice]  # (without the node itself)
+        if SH.maxCount in other and steps in choices:
+            room = int(other[SH.maxCount]) - len(_values(result, node, other.get(SH.path), other))
+            room -= incoming is not None and incoming[1] in choices
+            for sibling_key, sibling in properties.items():
+                if sibling_key != key and sibling_key not in planned and _steps(sibling) in choices:
+                    room -= max(int(sibling.get(SH.minCount, 0)), len(parameter_values(sibling, SH.hasValue)))
+            rooms.append(room)
+    return min(rooms, default=None)
 
 
 def _prefix_properties(properties):
@@ -313,12 +390,17 @@ def _incoming(parent, shape_dictionary):
 def _counts(property_dictionary, incoming):
     """
     The minimum and maximum number of values that are generated for a property of an entity (one, without
-    sh:minCount). incoming: the entity that this entity is a value of, with the steps of the path back to it (see
-    dictionary_to_rdf_graph), or None. The two are linked after this entity is generated, and that link makes the
-    other entity a value of this entity's property with these steps, so it counts as one of its values.
+    sh:minCount), besides the entity itself, if it is one of its values (see _realizations). incoming: the entity that
+    this entity is a value of, with the steps of the path back to it (see dictionary_to_rdf_graph), or None. The two
+    are linked after this entity is generated, and that link makes the other entity a value of this entity's property
+    with these steps, so it counts as one of its values.
     """
     min_count = int(property_dictionary.get(SH.minCount, "1"))
     max_count = int(property_dictionary.get(SH.maxCount, min_count))
+    if [] in _realizations(property_dictionary):
+        # the node itself is a value; without sh:maxCount, the property can still have another one
+        max_count = max(max_count - 1, 0 if SH.maxCount in property_dictionary else min(min_count, 1))
+        min_count = max(min_count - 1, 0)
     if incoming is None or incoming[1] not in _realizations(property_dictionary):
         return min_count, max_count
     kind = property_dictionary.get(SH.nodeKind)
@@ -419,7 +501,7 @@ def _value_targets(property_dictionary, dictionary):
     its alternatives).
     """
     return list(dict.fromkeys(name for steps in _realizations(property_dictionary)
-                              for name in _end_shapes(dictionary, steps[-1], at_start=False)))
+                              if steps for name in _end_shapes(dictionary, steps[-1], at_start=False)))
 
 
 def _node_targets(shape_dictionary, dictionary):
@@ -434,7 +516,7 @@ def _node_targets(shape_dictionary, dictionary):
             for branch in branches:
                 properties += ([branch] if branch.get(SH.path) is not None
                                else list((branch.get("properties") or {}).values()))
-    names = [name for prop in properties for steps in _realizations(prop)
+    names = [name for prop in properties for steps in _realizations(prop) if steps
              for name in _end_shapes(dictionary, steps[0], at_start=True)]
     if _classes(shape_dictionary):
         names += _end_shapes(dictionary, (RDF.type, False), at_start=True)
@@ -541,8 +623,10 @@ def _has_room(entity, steps):
         return True
     record, key, prop = found
     known = record["values"].get(key, 0)
-    if key not in record["planned"] and record["incoming"] is not None and record["incoming"][1] == steps:
-        known += 1  # the link to the entity that it is a value of (see _counts)
+    if key not in record["planned"]:  # (see _counts)
+        if record["incoming"] is not None and record["incoming"][1] == steps:
+            known += 1  # the link to the entity that it is a value of
+        known += [] in _realizations(prop)  # the entity itself
     return known < int(prop[SH.maxCount])
 
 
@@ -660,7 +744,7 @@ def _can_take(result, entity, record, step, node, classes, names, pending):
     found = None
     for prop in record["properties"].values():
         steps = _steps(prop)
-        if not steps and any(choice[0] == step for choice in _realizations(prop)):
+        if not steps and any(choice[:1] == [step] for choice in _realizations(prop)):
             return False  # the link would give a value to a path with alternatives, which is not checked
         if steps and steps[0] == step:
             if len(steps) > 1:
@@ -688,7 +772,7 @@ def _other_properties_allow_links(property_dictionary, properties):
     step = _steps(property_dictionary)[0]
     predicate, inverse = step
     for other in properties.values():
-        if other is not property_dictionary and any(steps[0] == step for steps in _realizations(other)):
+        if other is not property_dictionary and any(steps[:1] == [step] for steps in _realizations(other)):
             return False
         if not inverse and any(other.get(pair) == predicate for pair in PROPERTY_PAIRS):
             return False
@@ -905,14 +989,19 @@ def entity_names(shapes, dictionary=None):
     return names
 
 
-def _effective_shape(shape, dictionary):
+def _combined_shape(shape_dictionary, dictionary, shape_name, required=()):
     """
     A node shape combined with the shapes that its entities conform to as well (sh:node, and the shapes that target
-    them, see _with_target_shapes).
+    them, see _with_target_shapes, also for shape_name and required).
     """
-    combined = _with_node_shapes(dictionary[shape], dictionary)
-    combined, _ = _with_target_shapes(combined, dictionary, shape)
+    combined = _with_node_shapes(shape_dictionary, dictionary)
+    combined, _ = _with_target_shapes(combined, dictionary, shape_name, required)
     return _with_node_shapes(combined, dictionary)
+
+
+def _effective_shape(shape, dictionary):
+    """A named node shape combined with the shapes that its entities conform to as well (see _combined_shape)."""
+    return _combined_shape(dictionary[shape], dictionary, shape)
 
 
 # The node kinds that an entity with an IRI has
@@ -945,7 +1034,7 @@ def _reverse_property_allows(effective, step):
     found = None
     for prop in (effective.get("properties") or {}).values():
         steps = _steps(prop)
-        if not steps and any(choice[0] == step for choice in _realizations(prop)):
+        if not steps and any(choice[:1] == [step] for choice in _realizations(prop)):
             return False  # a path with alternatives (see _can_take)
         if steps and steps[0] == step:
             if len(steps) > 1:
@@ -1752,12 +1841,17 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             # this node is linked to the entity that it is a value of, and without the values that entities further
             # down the path already gave it by using this node as their value at the recursion limit (for a sequence
             # path, also those reached through the values of the property whose path is its start: see _add_value)
+            itself = {node} if [] in _realizations(value) else set()  # (a value too, see _counts)
             sh_min_count, sh_max_count = _counts(value, incoming)
             added = unfinished["values"].get(key, 0)
             if key in prefixes or "path_choices" in value:
-                added = max(added, len(_values(result, node, key, value)))
+                added = max(added, len(_values(result, node, key, value) - itself))
             sh_min_count, sh_max_count = max(sh_min_count - added, 0), max(sh_max_count - added, 0)
-            
+            room = (_shared_room(value, key, properties, result, node, unfinished["planned"], incoming)
+                    if alternatives else None)
+            if room is not None:
+                sh_max_count = min(sh_max_count, max(room, 0))
+
             # check if property has hasValue, and if it has add one tuple and go on with that property
             # sh:hasValue: each of its values must be one of the values (a property can have several)
             has_values = parameter_values(value, SH.hasValue)
@@ -1776,7 +1870,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             # above), so that property gets a value if it would have none, unless its sh:maxCount does not allow one
             linked_back = incoming is not None and incoming[1] in _realizations(value)
             if (key in needed and sh_min_count < 1 and not (linked_back or added or has_values)
-                    and (SH.maxCount not in value or sh_max_count >= 1)):
+                    and (SH.maxCount not in value or sh_max_count >= 1) and (room is None or room >= 1)):
                 sh_min_count, sh_max_count = 1, max(sh_max_count, 1)
 
             # Recursion: if the values are entities of a shape that already occurs RECURSION_LIMIT times on the path
@@ -1787,13 +1881,17 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             if earlier is not None and linked_back:
                 # the entity that this node is a value of is already one of the values (see _counts)
                 earlier = [entity for entity in earlier if entity != incoming[0]]
-            # (a "minimal" property gets only the values that it requires, see _with_repetition)
+            # (a "minimal" property gets only the values that it requires, see _with_continuation)
             count = (max(sh_min_count, 0) if earlier is not None or value.get("minimal")
                      else random.randint(sh_min_count, sh_max_count))
+            if (itself and count < 1 <= sh_max_count and earlier is None and not (linked_back or added or has_values)
+                    and int(value.get(SH.minCount, 1))):
+                count = 1  # the node itself is enough for sh:minCount, but like other properties, it gets a value
             count = max(count, _number_of_equal_values(value, result, node))
 
             # the number of values that the property will have, for _has_room (values given to it later count too)
-            unfinished["values"][key] = planned = linked_back + added + len(has_values) + max(count, 0)
+            unfinished["values"][key] = planned = (len(itself) + linked_back + added + len(has_values)
+                                                   + max(count, 0))
             unfinished["planned"].add(key)
 
             # Qualified cardinality constraints (sh:qualifiedValueShape): first the values that count for them (from
@@ -1835,12 +1933,22 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                         unfinished["values"][key] = planned - count + i + given
                         break
                 postponed_before = len(property_pair_constraint_components)
-                if "path_repeat" in value and len(_values(result, node, key, value)) + linked_back >= planned:
-                    break  # the nodes that a one-or-more path reaches from the values are values too, and count
+                if "path_choices" in value and len(_values(result, node, key, value)) + linked_back >= planned:
+                    break  # nodes that the path reaches from the values can be values too, and count
                 # (for a path with alternatives: the property realized for the steps through which the value is reached)
                 current = _value_property(value, key, properties, result, node, dictionary) if alternatives else value
                 if current is None:
                     break
+                if current is not value:
+                    # the shape of the value can come from another property of the node too (e.g. that of ex:p for a
+                    # value of ex:p+), so the recursion can be at its limit only for this value
+                    value_shape_name = _value_shape(current, dictionary)
+                    earlier = _earlier_entities(ancestors, value_shape_name, node)
+                    if earlier is not None:
+                        if i >= sh_min_count:
+                            break
+                        existing = _values(result, node, key, current) | ({incoming[0]} if linked_back else set())
+                        earlier = [entity for entity in earlier if entity not in existing]
                 reused = None
                 if closing and i + given < sh_min_count:  # a required value
                     reused = _closure_value(result, node, current, properties, classes, names, dictionary)

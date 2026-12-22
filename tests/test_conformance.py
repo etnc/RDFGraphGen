@@ -688,6 +688,193 @@ CASES = [
             sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:maxCount 4 ] .
             ex:T a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:node ex:T ; sh:minCount 0 ; sh:maxCount 2 ] .""",
          IGNORE_RECURSION_WARNING),
+    # a value needs values of the path of its own, and those need some too: there is room for one such value
+    case("one-or-more-path-under-a-maximum-to-entities-that-need-values-of-it", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:minCount 3 ; sh:maxCount 5 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:D ; sh:minCount 1 ; sh:maxCount 3 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:p ; sh:class ex:E ; sh:minCount 1 ; sh:maxCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:p ; sh:class ex:F ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    # recursion through a path whose values get their class from another property of the node
+    case("one-or-more-path-whose-values-have-the-class-of-the-node-by-another-property", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 0 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:minCount 2 ] ."""),
+    case("alternative-path-whose-values-have-the-class-of-the-node-by-other-properties", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 0 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:q ; sh:class ex:C ; sh:minCount 0 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:p ex:q ) ] ; sh:minCount 1 ] ."""),
+    # at the recursion limit, the values are different earlier entities
+    case("alternative-path-with-several-values-of-the-class-of-the-node-by-other-properties", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 0 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:q ; sh:class ex:C ; sh:minCount 0 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:p ex:q ) ] ; sh:minCount 2 ] ."""),
+    case("alternative-path-of-a-property-and-its-inverse-between-entities-of-the-class-of-the-node", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 0 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:p [ sh:inversePath ex:p ] ) ] ; sh:minCount 3 ] ."""),
+    case("inverse-zero-or-one-path-under-a-maximum-in-a-recursion", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:class ex:D ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:zeroOrOnePath [ sh:inversePath ex:p ] ] ; sh:nodeKind sh:IRI ; sh:maxCount 2 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("alternative-path-with-an-alternative-that-starts-with-another", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ( ex:a ex:b ) ) ] ; sh:class ex:D ; sh:minCount 2 ; sh:maxCount 3 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:b ; sh:minCount 0 ; sh:maxCount 1 ] ."""),
+    # the values of the properties with one of the alternatives are values of the path, so they share its maximum
+    case("alternative-path-whose-maximum-two-properties-share", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:minCount 0 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:b ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 2 ] ."""),
+    case("alternative-path-whose-maximum-is-what-two-properties-need", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:minCount 1 ; sh:maxCount 1 ] ; sh:property [ sh:path ex:b ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 2 ] ."""),
+    case("alternative-path-whose-maximum-is-what-one-of-two-properties-needs", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:minCount 2 ; sh:maxCount 2 ] ; sh:property [ sh:path ex:b ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 2 ] ."""),
+    case("alternative-path-whose-maximum-two-properties-without-counts-share", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:nodeKind sh:IRI ] ; sh:property [ sh:path ex:b ; sh:nodeKind sh:IRI ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:c ; sh:minCount 2 ] ."""),
+    case("alternative-path-without-room-for-a-property-whose-path-starts-a-sequence-path", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:a ; sh:nodeKind sh:IRI ; sh:minCount 0 ] ;
+            sh:property [ sh:path ( ex:a ex:c ) ; sh:minCount 0 ] ; sh:property [ sh:path ex:b ; sh:minCount 1 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 1 ] ."""),
+    case("alternative-path-whose-maximum-a-property-with-sh-hasValue-shares", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:minCount 0 ; sh:maxCount 2 ] ; sh:property [ sh:path ex:b ; sh:hasValue ex:v, ex:w ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 2 ] ."""),
+    case("alternative-paths-whose-maxima-a-property-shares", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:minCount 0 ; sh:maxCount 3 ] ; sh:property [ sh:path ex:b ; sh:minCount 0 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 4 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:b ex:c ex:a ) ] ; sh:maxCount 2 ] ."""),
+    case("alternative-path-whose-maximum-the-node-that-the-entity-is-a-value-of-shares", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:class ex:D ; sh:minCount 1 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ;
+            sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:minCount 0 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:a ; sh:nodeKind sh:IRI ; sh:minCount 0 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a [ sh:inversePath ex:p ] ) ] ; sh:maxCount 2 ] ."""),
+    # zero-or-one and zero-or-more paths: the node itself is a value, so it satisfies the constraints on each value,
+    # and it counts
+    case("zero-or-one-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:class ex:D ; sh:minCount 2 ; sh:maxCount 3 ] ."""),
+    case("zero-or-more-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrMorePath ex:p ] ; sh:class ex:D ; sh:minCount 2 ; sh:maxCount 3 ] ."""),
+    case("zero-or-one-path-with-room-for-the-node-only", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:class ex:D ; sh:maxCount 1 ] ."""),
+    case("zero-or-one-path-with-sh-node", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:node ex:T ] ;
+            sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ] .
+            ex:T a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 2 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:q ] ; sh:class ex:D ] ."""),
+    case("zero-or-more-path-with-sh-node-whose-entities-have-values-of-it", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrMorePath ex:p ] ; sh:node ex:T ; sh:maxCount 4 ] .
+            ex:T a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:p ; sh:minCount 0 ; sh:maxCount 1 ] ."""),
+    case("zero-or-one-path-with-a-nested-property-shape", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:minCount 2 ;
+                          sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:minCount 1 ] ] ."""),
+    case("zero-or-one-path-of-the-values-of-a-property", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:q ; sh:minCount 1 ;
+                          sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:class ex:D ] ] ."""),
+    case("zero-or-one-path-with-sh-pattern", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:nodeKind sh:IRI ; sh:minCount 2 ;
+                          sh:pattern "^http://data.example/[0-9]{6}$" ] ."""),
+    case("zero-or-one-path-with-sh-or-and-sh-not", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:minCount 2 ; sh:not [ sh:class ex:F ] ;
+                          sh:or ( [ sh:datatype xsd:string ] [ sh:class ex:D ] [ sh:class ex:E ] ) ] ."""),
+    case("zero-or-one-path-with-sh-hasValue", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:hasValue 5 ; sh:maxCount 2 ] ."""),
+    case("zero-or-one-path-with-a-qualified-value-shape", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:minCount 3 ;
+                          sh:qualifiedValueShape [ sh:class ex:D ] ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ] ."""),
+    case("zero-or-more-path-that-always-holds-in-sh-xone", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:xone ( [ sh:path [ sh:zeroOrMorePath ex:a ] ; sh:minCount 1 ] [ sh:path ex:b ; sh:minCount 1 ] ) ."""),
+    case("inverse-of-a-zero-or-more-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:inversePath [ sh:zeroOrMorePath ex:p ] ] ; sh:class ex:D ; sh:minCount 2 ; sh:maxCount 4 ] ."""),
+    case("alternative-path-with-a-zero-or-one-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a [ sh:zeroOrOnePath ex:b ] ) ] ; sh:class ex:D ; sh:minCount 3 ] ."""),
+    case("zero-or-one-path-of-a-sequence-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ( ex:a ex:b ) ] ; sh:class ex:D ; sh:minCount 2 ] ."""),
+    case("one-or-more-path-of-a-zero-or-one-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:oneOrMorePath [ sh:zeroOrOnePath ex:p ] ] ; sh:class ex:D ; sh:minCount 2 ; sh:maxCount 3 ] ."""),
+    case("zero-or-one-and-zero-or-more-path-and-a-property-with-their-predicate", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:class ex:D ; sh:minCount 1 ; sh:maxCount 5 ] ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:class ex:E ; sh:maxCount 3 ] ;
+            sh:property [ sh:path [ sh:zeroOrMorePath ex:p ] ; sh:nodeKind sh:IRI ; sh:maxCount 4 ] ."""),
+    case("zero-or-one-path-with-the-predicate-of-sh-targetSubjectsOf", """ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:p ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:class ex:D ; sh:maxCount 3 ] ."""),
+    case("zero-or-one-path-with-the-predicate-of-sh-targetObjectsOf", """ex:S a sh:NodeShape ; sh:targetObjectsOf ex:p ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:class ex:D ; sh:maxCount 3 ] ."""),
+    case("zero-or-one-path-and-one-with-the-inverse-of-it", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:class ex:C ; sh:minCount 2 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path [ sh:zeroOrOnePath [ sh:inversePath ex:p ] ] ; sh:class ex:C ; sh:maxCount 3 ] ."""),
+    case("zero-or-more-path-of-a-hierarchy", """ex:S a sh:NodeShape ; sh:targetClass ex:Concept ;
+            sh:property [ sh:path ex:broader ; sh:class ex:Concept ; sh:minCount 0 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:zeroOrMorePath ex:broader ] ; sh:class ex:Concept ; sh:nodeKind sh:IRI ] ."""),
+    # in a sequence path: the values of the steps before it are values too, if it is at the end, and a value can be
+    # reached without it, if it is at the start
+    case("sequence-path-that-ends-with-a-zero-or-one-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath ex:b ] ) ; sh:class ex:D ; sh:minCount 2 ; sh:maxCount 3 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:b ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("sequence-path-that-ends-with-the-inverse-of-a-zero-or-one-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath [ sh:inversePath ex:b ] ] ) ; sh:class ex:D ; sh:minCount 2 ;
+                          sh:maxCount 3 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ;
+            sh:property [ sh:path [ sh:inversePath ex:b ] ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    # the values that an entity gets from its shape for the rest of the path count, whichever of its properties has them
+    case("sequence-path-that-ends-with-a-zero-or-one-path-of-alternatives", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath [ sh:alternativePath ( ex:c [ sh:inversePath ex:b ] ) ] ] ) ;
+                          sh:nodeKind sh:IRI ; sh:class ex:D ; sh:maxCount 3 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ;
+            sh:property [ sh:path [ sh:inversePath ex:b ] ; sh:nodeKind sh:IRI ; sh:minCount 0 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:c ; sh:nodeKind sh:IRI ; sh:minCount 0 ; sh:maxCount 2 ] ."""),
+    # a value is used only if there is room for the values of the path that it needs: those that the shapes of sh:node,
+    # of its class and of the targets of the path, and the nested property shapes require
+    case("alternative-path-with-room-for-a-value-that-needs-no-other-values", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ( ex:a [ sh:zeroOrOnePath ex:b ] ) ex:c ) ] ; sh:class ex:D ;
+                          sh:minCount 3 ; sh:maxCount 3 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:b ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("zero-or-one-path-to-entities-that-need-two-values-of-it", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath ex:b ] ) ; sh:class ex:D ; sh:minCount 3 ; sh:maxCount 5 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:b ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
+    case("zero-or-one-path-to-entities-that-need-values-of-it-by-the-shapes-of-sh-node", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath ex:b ] ) ; sh:node ex:T ; sh:minCount 2 ; sh:maxCount 3 ] .
+            ex:T a sh:NodeShape ; sh:class ex:D ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:node ex:U .
+            ex:U a sh:NodeShape ; sh:property [ sh:path ex:b ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("zero-or-one-path-to-entities-that-need-values-of-it-by-the-targets-of-the-path", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath ex:b ] ) ; sh:nodeKind sh:IRI ; sh:minCount 2 ; sh:maxCount 3 ] .
+            ex:T a sh:NodeShape ; sh:targetObjectsOf ex:a ; sh:property [ sh:path ex:b ; sh:nodeKind sh:IRI ; sh:minCount 1 ;
+                                                                          sh:maxCount 1 ] ."""),
+    case("zero-or-one-path-to-entities-that-need-values-of-it-by-nested-property-shapes", """ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath ex:b ] ) ; sh:minCount 2 ; sh:maxCount 3 ;
+                          sh:property [ sh:path ex:b ; sh:minCount 1 ; sh:maxCount 1 ] ] ."""),
+    case("zero-or-one-path-to-entities-that-need-no-values-of-it", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath ex:b ] ) ; sh:class ex:D ; sh:minCount 1 ; sh:maxCount 1 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:b ] ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] ."""),
+    case("sequence-path-that-ends-with-two-zero-or-one-paths", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath ex:b ] [ sh:zeroOrOnePath ex:c ] ) ; sh:class ex:D ;
+                          sh:minCount 2 ; sh:maxCount 5 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ;
+            sh:property [ sh:path ex:b ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:c ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("sequence-path-that-ends-with-a-zero-or-more-path-to-literals", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrMorePath ex:b ] ) ; sh:datatype xsd:integer ; sh:minCount 2 ; sh:maxCount 3 ] ."""),
+    case("sequence-path-of-two-zero-or-one-paths", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( [ sh:zeroOrOnePath ex:a ] [ sh:zeroOrOnePath ex:b ] ) ; sh:class ex:D ; sh:minCount 3 ;
+                          sh:maxCount 5 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:b ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("sequence-path-that-starts-with-a-zero-or-one-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:address ; sh:node ex:A ; sh:minCount 0 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ( [ sh:zeroOrOnePath ex:address ] ex:city ) ; sh:datatype xsd:string ; sh:minCount 1 ;
+                          sh:maxCount 2 ] .
+            ex:A a sh:NodeShape ; sh:property [ sh:path ex:city ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    case("sequence-path-that-starts-with-a-zero-or-more-path", """ex:S a sh:NodeShape ; sh:targetClass ex:List ;
+            sh:property [ sh:path [ sh:zeroOrMorePath rdf:rest ] ; sh:hasValue rdf:nil ] ;
+            sh:property [ sh:path ( [ sh:zeroOrMorePath rdf:rest ] rdf:first ) ; sh:datatype xsd:integer ; sh:minCount 1 ] ."""),
+    case("type-of-a-subclass", """ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:q ;
+            sh:property [ sh:path ( rdf:type [ sh:zeroOrMorePath rdfs:subClassOf ] ) ; sh:hasValue ex:Base ] ."""),
     # the intermediate nodes of a sequence path are values of the property whose path is the start of the sequence
     # path, so they must conform to its shape too (e.g. an alarm on one of the servers that host an application)
     case("sequence-path-through-the-values-of-another-property", """ex:AppShape a sh:NodeShape ; sh:targetClass ex:App ;
@@ -715,9 +902,8 @@ CASES = [
             sh:or ( [ sh:datatype xsd:integer ; sh:minInclusive 10100 ; sh:maxInclusive 10999 ] [ sh:datatype xsd:string ] ) ] ."""),
     case("or-with-incompatible-choices", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:maxCount 1 ;
             sh:or ( [ sh:datatype xsd:integer ] [ sh:datatype xsd:string ; sh:pattern "^[a-z]+$" ] ) ] ."""),
-    case("or-with-an-unsupported-path-in-a-choice", """ex:S a sh:NodeShape ;
-            sh:or ( [ sh:path [ sh:zeroOrMorePath ex:a ] ; sh:minCount 1 ] [ sh:path ex:b ; sh:minCount 1 ] ) .""",
-         pytest.mark.filterwarnings("ignore:The property path")),
+    case("or-with-a-zero-or-more-path-in-a-choice", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:or ( [ sh:path [ sh:zeroOrMorePath ex:a ] ; sh:class ex:D ; sh:minCount 2 ] [ sh:path ex:b ; sh:minCount 1 ] ) ."""),
     case("xone-of-property-groups", """ex:S a sh:NodeShape ; sh:xone (
             [ sh:property [ sh:path ex:givenName ; sh:minCount 1 ] ; sh:property [ sh:path ex:familyName ; sh:minCount 1 ] ]
             [ sh:path ex:fullName ; sh:minCount 1 ] ) ."""),

@@ -170,9 +170,9 @@ def test_complex_property_paths_never_produce_invalid_rdf():
             sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
             sh:property [ sh:path ( ex:a ex:b ) ; sh:minCount 1 ] ;
             sh:property [ sh:path [ sh:inversePath ex:c ] ; sh:minCount 1 ] ;
-            sh:xone ( [ sh:path [ sh:zeroOrMorePath ex:d ] ; sh:minCount 1 ] [ sh:path ex:e ; sh:minCount 1 ] ) .
+            sh:xone ( [ sh:path [ ex:noOperator ex:d ] ; sh:minCount 1 ] [ sh:path ex:e ; sh:minCount 1 ] ) .
     """)
-    with pytest.warns(UserWarning, match="is not supported yet"):
+    with pytest.warns(UserWarning, match="is not a SHACL property path"):
         graph = generate_graph(shapes, 20, seed=1)
     # complex paths used to be written as (blank node) predicates, which is not valid RDF
     assert all(isinstance(predicate, URIRef) for predicate in graph.predicates())
@@ -370,6 +370,154 @@ def test_the_nodes_that_a_one_or_more_path_reaches_from_a_value_count_for_its_nu
     entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
     assert all(len(_one_or_more_values(graph, entity)) >= 2 for entity in entities)
     assert any(len(_objects(graph, entity, "p")) == 1 for entity in entities)
+
+
+@pytest.mark.parametrize("operator", ["sh:zeroOrOnePath", "sh:zeroOrMorePath"])
+@pytest.mark.parametrize("counts, others", [
+    ("", 1),  # the node itself is a value, and like other properties, the property gets one
+    ("sh:minCount 1", 1),
+    ("sh:minCount 3", 2),
+    ("sh:minCount 2 ; sh:maxCount 2", 1),
+    ("sh:maxCount 1", 0),
+    ("sh:minCount 0", 0),
+])
+def test_the_node_counts_as_a_value_of_a_zero_or_one_or_zero_or_more_path(operator, counts, others):
+    shapes = parse_turtle(f"""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path [ {operator} ex:p ] ; sh:class ex:D ; {counts} ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+    assert len(entities) == 20
+    for entity in entities:
+        values = _objects(graph, entity, "p")
+        assert len(values) == others and not any(_objects(graph, value, "p") for value in values)
+        assert all((value, RDF.type, URIRef("http://example.org/D")) in graph for value in values + [entity])
+
+
+@pytest.mark.parametrize("counts, fewest", [
+    ("sh:minCount 0 ; sh:maxCount 3", 0),
+    ("sh:hasValue ex:v ; sh:maxCount 3", 1),  # it has a value besides the node
+])
+def test_a_zero_or_one_path_gets_no_other_value_where_none_is_needed(counts, fewest):
+    shapes = parse_turtle(f"""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; {counts} ] .
+    """)
+    graph = generate_graph(shapes, 50, seed=1)
+    entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+    assert {len(_objects(graph, entity, "p")) for entity in entities} == set(range(fewest, 3))
+
+
+def test_a_zero_or_one_path_gets_no_other_value_where_the_entity_is_a_value_of_one():
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:class ex:D ; sh:minCount 1 ] .
+        ex:DS a sh:NodeShape ; sh:targetClass ex:D ;
+            sh:property [ sh:path [ sh:zeroOrOnePath [ sh:inversePath ex:p ] ] ; sh:nodeKind sh:IRI ; sh:maxCount 4 ] .
+    """)
+    graph = generate_graph(shapes, 50, seed=1)
+    values = {value for entity in graph.subjects(RDF.type, URIRef("http://example.org/C"))
+              for value in _objects(graph, entity, "p")}
+    assert {len(set(graph.subjects(URIRef("http://example.org/p"), value))) for value in values} == {1, 2, 3}
+
+
+def test_the_maximum_of_a_zero_or_one_path_does_not_limit_another_one():
+    # only the node itself is a value of both
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ] ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:q ] ; sh:maxCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    for entity in set(graph.subjects(RDF.type, URIRef("http://example.org/C"))):
+        assert len(_objects(graph, entity, "p")) == 1 and not _objects(graph, entity, "q")
+
+
+@pytest.mark.parametrize("properties", [
+    "sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:class ex:C ]",
+    # the class of the values comes from another property
+    "sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:nodeKind sh:IRI ] ; "
+    "sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 0 ; sh:maxCount 1 ]",
+])
+def test_at_the_recursion_limit_a_zero_or_one_path_gets_no_other_value(properties):
+    # the node itself is enough, so the last entity has none, and no earlier entity is its value
+    graph = generate_graph(parse_turtle(f"ex:S a sh:NodeShape ; sh:targetClass ex:C ; {properties} ."), 10, seed=1)
+    p = URIRef("http://example.org/p")
+    entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+    assert len(entities) > 10
+    assert len(entities - set(graph.subjects(p))) == 10 == len(entities - set(graph.objects(None, p)))
+
+
+def test_a_given_value_of_a_path_with_alternatives_is_used_as_it_is():
+    # it gets no class, whether the path or a property with one of the alternatives requires one
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:hasValue ex:v ; sh:class ex:D ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    for entity in set(graph.subjects(RDF.type, URIRef("http://example.org/C"))):
+        assert URIRef("http://example.org/v") in _objects(graph, entity, "a") + _objects(graph, entity, "b")
+    assert not set(graph.objects(URIRef("http://example.org/v")))
+
+
+def test_other_values_of_a_zero_or_one_path_count_too():
+    # the values of ex:p are values of ex:p? too: the property needs no other value, and leaves ex:p room for two
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:maxCount 9 ] ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:p ] ; sh:nodeKind sh:IRI ; sh:maxCount 3 ] .
+    """)
+    graph = generate_graph(shapes, 50, seed=1)
+    counts = {len(_objects(graph, entity, "p")) for entity in graph.subjects(RDF.type, URIRef("http://example.org/C"))}
+    assert counts == {1, 2}
+
+
+@pytest.mark.parametrize("maximum", ["", "sh:maxCount 3"])
+def test_the_values_that_a_value_needs_count_for_a_path_that_reaches_them(maximum):
+    # every D needs a value of ex:b, which is a value of ex:a/ex:b? too, so an entity needs, and has room for, one D
+    shapes = parse_turtle(f"""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ( ex:a [ sh:zeroOrOnePath ex:b ] ) ; sh:class ex:D ; sh:minCount 2 ; {maximum} ] .
+        ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:b ; sh:minCount 1 ; sh:maxCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    for entity in set(graph.subjects(RDF.type, URIRef("http://example.org/C"))):
+        (value,) = _objects(graph, entity, "a")
+        assert len(_objects(graph, value, "b")) == 1
+
+
+def test_properties_share_the_maximum_of_a_path_with_alternatives():
+    # ex:b needs one value of its own; ex:a has all of the remaining room at times, and so has ex:b
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:a ; sh:minCount 0 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path ex:b ; sh:minCount 1 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ; sh:maxCount 3 ] .
+    """)
+    graph = generate_graph(shapes, 100, seed=1)
+    counts = {(len(_objects(graph, entity, "a")), len(_objects(graph, entity, "b")))
+              for entity in graph.subjects(RDF.type, URIRef("http://example.org/C"))}
+    assert counts == {(0, 1), (0, 2), (0, 3), (1, 1), (1, 2), (2, 1)}
+
+
+def test_the_values_of_an_alternative_need_no_room_for_the_rest_of_another_one():
+    # the values of ex:b that a D needs are not values of the path for a D reached through ex:a (ex:a/ex:b is not one
+    # of its alternatives), so there is room for it
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:a ( ex:c ex:b ) ) ] ; sh:class ex:D ; sh:maxCount 1 ] .
+        ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:b ; sh:minCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 30, seed=1)
+    assert set(graph.subject_objects(URIRef("http://example.org/a")))
+    assert set(graph.subject_objects(URIRef("http://example.org/c")))
+
+
+@pytest.mark.filterwarnings("ignore:Recursive")
+def test_generation_ends_for_values_that_need_values_of_the_path_without_end():
+    # every C needs another one, and sh:maxCount allows three: only cycles satisfy this (see the README)
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:maxCount 3 ] .
+    """)
+    assert set(generate_graph(shapes, 5, seed=1).subject_objects(URIRef("http://example.org/p")))
 
 
 def test_a_value_of_a_path_with_alternatives_is_generated_for_the_predicate_of_its_alternative():

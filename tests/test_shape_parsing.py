@@ -4,7 +4,7 @@ import warnings
 
 import pytest
 from rdflib import BNode, Literal, SH, URIRef
-from rdflib.paths import AlternativePath, InvPath, MulPath, OneOrMore, SequencePath
+from rdflib.paths import AlternativePath, InvPath, MulPath, OneOrMore, SequencePath, ZeroOrMore, ZeroOrOne
 
 from support import parse_turtle
 
@@ -180,6 +180,109 @@ def test_one_or_more_paths_are_parsed_into_the_steps_of_one_repetition(path, cho
     assert (property_dictionary.get("path_repeat") or {}).get("path_expression") == repeated
 
 
+@pytest.mark.parametrize("path, choices, expression, repeated", [
+    ("[ sh:zeroOrOnePath ex:a ]", [[], [("a", False)]], MulPath(A, ZeroOrOne), None),
+    ("[ sh:zeroOrMorePath ex:a ]", [[], [("a", False)]], MulPath(A, ZeroOrMore), MulPath(A, OneOrMore)),
+    ("( ex:a [ sh:zeroOrOnePath ex:b ] )", [[("a", False)], [("a", False), ("b", False)]],
+     SequencePath(A, MulPath(B, ZeroOrOne)), None),
+    ("( ex:a [ sh:zeroOrMorePath ex:b ] )", [[("a", False)], [("a", False), ("b", False)]],
+     SequencePath(A, MulPath(B, ZeroOrMore)), MulPath(B, OneOrMore)),
+    ("( [ sh:zeroOrOnePath ex:a ] ex:b )", [[("b", False)], [("a", False), ("b", False)]],
+     SequencePath(MulPath(A, ZeroOrOne), B), None),
+    ("[ sh:inversePath [ sh:zeroOrMorePath ( ex:a ex:b ) ] ]", [[], [("b", True), ("a", True)]],
+     InvPath(MulPath(SequencePath(A, B), ZeroOrMore)), InvPath(MulPath(SequencePath(A, B), OneOrMore))),
+    ("[ sh:alternativePath ( ex:a [ sh:zeroOrOnePath ex:b ] ) ]", [[("a", False)], [], [("b", False)]],
+     AlternativePath(A, MulPath(B, ZeroOrOne)), None),
+    ("[ sh:zeroOrOnePath [ sh:oneOrMorePath ex:a ] ]", [[], [("a", False)]],
+     MulPath(MulPath(A, OneOrMore), ZeroOrOne), MulPath(A, OneOrMore)),
+    ("[ sh:oneOrMorePath [ sh:zeroOrOnePath ex:a ] ]", [[], [("a", False)]],
+     MulPath(MulPath(A, ZeroOrOne), OneOrMore), MulPath(MulPath(A, ZeroOrOne), OneOrMore)),
+])
+def test_zero_or_one_and_zero_or_more_paths_are_parsed_into_no_steps_and_one_repetition(path, choices, expression,
+                                                                                         repeated):
+    # no steps: the node itself is a value
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        shape = parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ; sh:minCount 1 ] .")
+    (property_dictionary,) = shape["properties"].values()
+    assert property_dictionary["path_choices"] == [[(URIRef(EX + p), inverse) for p, inverse in steps]
+                                                   for steps in choices]
+    assert property_dictionary["path_expression"] == expression
+    repetition = property_dictionary.get("path_repeat") or {"path_expression": None, "path_choices": [None]}
+    assert repetition["path_expression"] == repeated
+    assert [] not in repetition["path_choices"]  # a value is not a value because of itself
+
+
+ZERO_OR_ONE = "sh:path [ sh:zeroOrOnePath ex:p ]"
+
+
+def test_the_constraints_of_a_path_that_has_the_node_as_a_value_apply_to_the_node():
+    shape = parse_shape(f"""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+            sh:property [ {ZERO_OR_ONE} ; sh:minCount 2 ; sh:maxCount 3 ; sh:hasValue ex:v ; sh:class ex:D ; sh:node ex:T ;
+                          sh:nodeKind sh:IRI ; sh:pattern "x" ; sh:flags "i" ; sh:maxLength 50 ; sh:not [ sh:class ex:E ] ;
+                          sh:or ( [ sh:datatype xsd:string ] [ sh:class ex:F ] [ sh:path ex:age ; sh:datatype xsd:integer ] ) ;
+                          sh:property [ sh:path ex:name ; sh:maxCount 4 ] ; sh:property [ sh:path ex:age ] ] .
+    """)
+    assert (shape[SH["class"]], shape[SH.node], shape[SH.nodeKind]) == (URIRef(EX + "D"), URIRef(EX + "T"), SH.IRI)
+    assert (str(shape[SH.pattern]), str(shape[SH.flags]), int(shape[SH.maxLength])) == ("x", "i", 50)
+    assert [parameter_values(negated, SH["class"]) for negated in shape[SH["not"]]] == [[URIRef(EX + "E")]]
+    (choices,) = parameter_values(shape, SH["or"])  # the node is not a string
+    assert [choice.get(SH["class"], choice.get(SH.path)) for choice in choices] == [URIRef(EX + "F"), URIRef(EX + "age")]
+    assert shape["properties"][URIRef(EX + "age")] is not None
+    name = shape["properties"][URIRef(EX + "name")]
+    assert (int(name[SH.minCount]), int(name[SH.maxCount])) == (1, 4)
+    assert not {SH.minCount, SH.maxCount, SH.hasValue, SH.path} & (set(shape) | set(shape["values"]))
+
+
+def test_the_constraints_that_apply_to_the_node_do_not_change_those_of_the_property():
+    # both properties require values of ex:name for the node, which has them combined; their values have their own
+    shape = parse_shape(f"""
+        ex:S a sh:NodeShape ;
+            sh:property [ {ZERO_OR_ONE} ; sh:property [ sh:path ex:name ; sh:maxCount 4 ] ] ;
+            sh:property [ sh:path [ sh:zeroOrOnePath ex:q ] ; sh:property [ sh:path ex:name ; sh:minCount 2 ] ] .
+    """)
+    name = URIRef(EX + "name")
+    combined = shape["properties"][name]
+    assert (int(combined[SH.minCount]), int(combined[SH.maxCount])) == (2, 4)
+    counts = [{SH.minCount, SH.maxCount} & set(prop["properties"][name]) for key, prop in shape["properties"].items()
+              if key != name]
+    assert sorted(map(len, counts)) == [1, 1]
+
+
+@pytest.mark.parametrize("property_shape", [
+    "sh:path ( ex:a [ sh:zeroOrOnePath ex:p ] ) ; sh:class ex:D",  # the node itself is not a value
+    "sh:path [ sh:oneOrMorePath ex:p ] ; sh:class ex:D",
+    f"{ZERO_OR_ONE} ; sh:class ex:D ; sh:deactivated true",
+])
+def test_the_constraints_of_other_paths_do_not_apply_to_the_node(property_shape):
+    assert SH["class"] not in parse_shape(f"ex:S a sh:NodeShape ; sh:property [ {property_shape} ] .")
+
+
+@pytest.mark.parametrize("constraints, named", [
+    ("sh:datatype xsd:string", "sh:datatype must hold for the node too; it is not generated to satisfy it"),
+    ("sh:minInclusive 1 ; sh:maxExclusive 5", "sh:minInclusive, sh:maxExclusive must hold for the node too; it is not "
+                                              "generated to satisfy them"),
+    ("sh:languageIn ( \"en\" )", "sh:languageIn must"),
+    ("sh:in ( ex:A ex:B )", "sh:in must"),
+    ("sh:nodeKind sh:Literal", "sh:nodeKind must"),
+    ("sh:or ( [ sh:datatype xsd:string ] [ sh:datatype xsd:integer ] )", "sh:or must"),
+    ("sh:class ex:D ; sh:nodeKind sh:IRI ; sh:hasValue 5 ; sh:minCount 2", None),
+    ("sh:or ( [ sh:datatype xsd:string ] [ sh:class ex:D ] )", None),
+    ("sh:datatype xsd:string ; sh:deactivated true", None),
+])
+def test_constraints_that_the_node_cannot_satisfy_as_a_value_produce_a_warning(constraints, named):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        shape = parse_shape(f"ex:S a sh:NodeShape ; sh:property [ {ZERO_OR_ONE} ; {constraints} ] .")
+    messages = [str(warning.message) for warning in caught]
+    start = "The node itself is one of the values of the property path ex:p?, so "
+    assert [message.startswith(start + named) for message in messages] == [True] if named else not messages
+    # they are not constraints of the node: its entities are generated as without them
+    assert not {SH.datatype, SH.minInclusive, SH.languageIn, URIRef(SH["in"])} & set(shape)
+    assert shape.get(SH.nodeKind) != SH.Literal and all(parameter_values(shape, SH["or"]))  # (no empty list)
+
+
 def test_property_shapes_with_the_same_path_with_alternatives_are_combined():
     shape = parse_shape("""
         ex:S a sh:NodeShape ;
@@ -195,23 +298,24 @@ def test_property_shapes_with_the_same_path_with_alternatives_are_combined():
     ("[ sh:alternativePath ( [ sh:inversePath ex:a ] [ sh:inversePath ex:b ] ) ]", True),
     ("[ sh:alternativePath ( [ sh:inversePath ex:a ] ex:b ) ]", False),  # its literals are values of ex:b
 ])
-def test_literal_values_through_inverse_alternatives_only_produce_a_warning(path, warned):
+@pytest.mark.parametrize("constraint", ["sh:datatype xsd:string", "sh:maxInclusive 5"])
+def test_literal_values_through_inverse_alternatives_only_produce_a_warning(path, warned, constraint):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ; sh:datatype xsd:string ] .")
+        parse_shape(f"ex:S a sh:NodeShape ; sh:property [ sh:path {path} ; {constraint} ] .")
     assert any("cannot be literals" in str(warning.message) for warning in caught) == warned
 
 
 @pytest.mark.parametrize("path, text", [
-    ("[ sh:alternativePath ( ex:a [ sh:zeroOrMorePath ex:b ] ) ]", "ex:a|(ex:b*)"),
-    ("[ sh:zeroOrMorePath ex:p ]", "ex:p*"),
-    ("[ sh:zeroOrOnePath ex:p ]", "ex:p?"),
-    ("( ex:a [ sh:zeroOrMorePath ex:b ] )", "ex:a/(ex:b*)"),
-    ("[ sh:inversePath [ sh:zeroOrOnePath ex:a ] ]", "^(ex:a?)"),
-    ("[ sh:oneOrMorePath [ sh:zeroOrOnePath ex:a ] ]", "(ex:a?)+"),
+    ("[ ex:noOperator ex:p ]", r"\S+"),
+    ("( ex:a [ ex:noOperator ex:b ] )", r"ex:a/\(\S+\)"),
+    ("[ sh:alternativePath ( ex:a [ ex:noOperator ex:b ] ) ]", r"ex:a\|\(\S+\)"),
+    ("[ sh:inversePath [ ex:noOperator ex:a ] ]", r"\^\(\S+\)"),
+    ("[ sh:oneOrMorePath [ ex:noOperator ex:a ] ]", r"\(\S+\)\+"),
+    ("[ sh:zeroOrOnePath [ ex:noOperator ex:a ] ]", r"\(\S+\)\?"),
 ])
-def test_complex_property_paths_are_skipped_with_a_warning(path, text):
-    with pytest.warns(UserWarning, match=re.escape(f"The property path {text} is not supported yet")):
+def test_properties_without_a_property_path_are_skipped_with_a_warning(path, text):
+    with pytest.warns(UserWarning, match=f"The property path {text} is not a SHACL property path"):
         shape = parse_shape(f"""
             ex:S a sh:NodeShape ; sh:property [ sh:path ex:q ] ; sh:property [ sh:path {path} ; sh:minCount 1 ] .
         """)
