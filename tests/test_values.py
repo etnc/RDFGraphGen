@@ -20,6 +20,10 @@ def generated_values(datatype, constraints="", count=3, scale=20):
     return list(generate_graph(shapes, scale, seed=1).objects(None, P))
 
 
+def names_of_datatypes(values):
+    return {str(value.datatype).split("#")[-1] for value in values}
+
+
 NAME = r"[A-Za-z_:][\w.:-]*"
 NC_NAME = r"[A-Za-z_][\w.-]*"
 NMTOKEN = r"[\w.:-]+"
@@ -45,16 +49,70 @@ def test_values_have_the_lexical_form_of_their_datatype(datatype, lexical_form):
         assert re.fullmatch(lexical_form, str(value)), f"{value!r} is not a valid {datatype}"
 
 
+@pytest.mark.parametrize("datatype", ["", "sh:datatype xsd:string ;", "sh:datatype xsd:token ;"])
 @pytest.mark.parametrize("prop, form", [
     ("email", r"[a-z]{3,10}([._][a-z]{3,10})?[0-9]{0,2}@example\.com"),
     ("telephone", r"(\([0-9]{3}\) |[0-9]{3}-)[0-9]{3}-[0-9]{4}"),
 ])
-def test_values_from_the_default_patterns_are_well_formed(prop, form):
+def test_values_from_the_default_patterns_are_well_formed(prop, form, datatype):
     # properties named like an e-mail address or a telephone number, without a pattern of their own
-    shapes = parse_turtle(f"ex:S a sh:NodeShape ; sh:property [ sh:path ex:{prop} ; sh:minCount 3 ; sh:maxCount 3 ] .")
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:{prop} ; {datatype} sh:minCount 3 ; sh:maxCount 3 ] .""")
     values = list(generate_graph(shapes, 20, seed=1).objects(None, URIRef(f"http://example.org/{prop}")))
     assert len(values) == 60
     assert all(re.fullmatch(form, str(value)) for value in values), [str(v) for v in values]
+
+
+@pytest.mark.parametrize("prop", ["emailCount", "telephoneCount"])
+@pytest.mark.parametrize("datatype", ["integer", "decimal", "boolean", "date"])
+def test_the_default_patterns_are_not_used_for_numbers_dates_and_booleans(prop, datatype):
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:{prop} ; sh:datatype xsd:{datatype} ; sh:minCount 1 ; sh:maxCount 1 ] .""")
+    values = list(generate_graph(shapes, 5, seed=1).objects(None, URIRef(f"http://example.org/{prop}")))
+    assert len(values) == 5 and names_of_datatypes(values) == {datatype}
+
+
+@pytest.mark.parametrize("constraints, datatype", [
+    ("sh:minInclusive 1 ; sh:maxInclusive 9 ;", "integer"),
+    ('sh:minInclusive "1"^^xsd:positiveInteger ; sh:maxInclusive "9"^^xsd:int ;', "integer"),
+    ("sh:minInclusive 1 ; sh:maxInclusive 9.5 ;", "decimal"),
+    ("sh:minInclusive 1 ; sh:maxInclusive 9.5e0 ;", "double"),
+    ('sh:minInclusive "1"^^xsd:float ; sh:maxInclusive "9"^^xsd:float ;', "float"),
+    ('sh:minInclusive "2000"^^xsd:gYear ;', "gYear"),
+    # decimal numbers only once the whole numbers in the range are used up
+    ("sh:minInclusive 0 ; sh:maxInclusive 1 ;", "integer"),
+    ("sh:minExclusive 0 ; sh:maxExclusive 1 ;", "decimal"),
+    # sh:datatype determines the datatype, not the bounds
+    ("sh:datatype xsd:decimal ; sh:minInclusive 1 ; sh:maxInclusive 9 ;", "decimal"),
+])
+def test_without_a_datatype_the_values_have_the_datatype_of_the_bounds(constraints, datatype):
+    shapes = parse_turtle(f"ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; {constraints} sh:minCount 2 ; sh:maxCount 2 ] .")
+    values = list(generate_graph(shapes, 10, seed=1).objects(None, P))
+    assert len(values) == 20 and names_of_datatypes(values) == {datatype}
+
+
+@pytest.mark.parametrize("lower, higher, datatype", [
+    ("sh:datatype xsd:decimal ; sh:minInclusive 0 ;", "", "decimal"),
+    ("sh:datatype xsd:short ; sh:minInclusive 0 ;", "", "short"),
+    ("sh:maxInclusive 9 ;", "", "integer"),
+    ("sh:maxInclusive 9 ;", "sh:minInclusive 0.5 ;", "decimal"),
+])
+def test_without_a_datatype_the_greater_values_have_the_datatype_of_the_lower_ones_or_of_their_bounds(lower, higher, datatype):
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:lo ; {lower} sh:lessThan ex:p ; sh:minCount 1 ] ;
+        sh:property [ sh:path ex:p ; {higher} sh:minCount 1 ; sh:maxCount 1 ] .""")
+    values = list(generate_graph(shapes, 5, seed=1).objects(None, P))
+    assert len(values) == 5 and names_of_datatypes(values) == {datatype}
+
+
+@pytest.mark.parametrize("constraints", ["sh:datatype xsd:integer ;", 'sh:pattern "^[0-9]$" ; sh:datatype xsd:integer ;'])
+def test_a_property_that_is_compared_with_strings_gets_values(constraints):
+    # no number is less than a string, so the data cannot conform, but generation must not fail
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:p ; {constraints} sh:maxInclusive 9 ; sh:lessThan ex:q ; sh:minCount 1 ; sh:maxCount 1 ] ;
+        sh:property [ sh:path ex:q ; sh:datatype xsd:string ; sh:minCount 1 ] .""")
+    values = list(generate_graph(shapes, 5, seed=1).objects(None, P))
+    assert len(values) == 5 and all(value.toPython() <= 9 for value in values)
 
 
 def test_values_of_unknown_datatypes_are_typed_strings_with_a_warning():

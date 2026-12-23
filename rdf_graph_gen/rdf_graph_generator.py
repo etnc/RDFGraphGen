@@ -2329,7 +2329,8 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
     existing_values = {o.toPython() for o in existing} | {o.toPython() for o in disjoint_values}
     value = generate_default_value(existing_values, sh_datatype, sh_min_exclusive, sh_min_inclusive, sh_max_exclusive,
                                    sh_max_inclusive, sh_min_length, sh_max_length, sh_pattern, sh_equals, sh_disjoint,
-                                   sh_less_than, sh_less_than_or_equals, sh_path, sh_class)
+                                   sh_less_than, sh_less_than_or_equals, sh_path, sh_class,
+                                   shape_dictionary.get("compared_datatype"))
     return with_language(value)
 
 

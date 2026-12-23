@@ -85,12 +85,14 @@ INTEGER_DATATYPES = {
 DECIMAL_DATATYPES = {XSD.decimal, XSD.double, XSD.float}
 
 
-def _python(value):
-    return value.toPython() if isinstance(value, Literal) else value
+def _number(bound):
+    """A bound as a number, or None if it does not limit numbers (e.g. a string, or INF)."""
+    value = bound.toPython() if isinstance(bound, Literal) else bound
+    return value if isinstance(value, (int, float, Decimal)) and Decimal(value).is_finite() else None
 
 
 def _bounds(min_exclusive, min_inclusive, max_exclusive, max_inclusive, less_than, less_than_or_equals,
-            convert=_python):
+            convert=_number):
     """
     The strictest lower and upper bound of a value, each as (number, exclusive) or None, from the value range
     constraints and the values of the sh:lessThan and sh:lessThanOrEquals properties. `convert` turns a bound into a
@@ -257,6 +259,9 @@ def generate_decimal(existing_values, min_exclusive, min_inclusive, max_exclusiv
 DURATION_DATATYPES = {XSD.duration, XSD.dayTimeDuration, XSD.yearMonthDuration}
 TEMPORAL_DATATYPES = {XSD.date, XSD.dateTime, XSD.dateTimeStamp, XSD.time,
                       XSD.gYear, XSD.gYearMonth, XSD.gMonth, XSD.gDay, XSD.gMonthDay} | DURATION_DATATYPES
+
+# The datatypes whose values have an order, so that they can have a value range
+ORDERED_DATATYPES = INTEGER_DATATYPES.keys() | DECIMAL_DATATYPES | TEMPORAL_DATATYPES
 
 # Without bounds, dates are generated in the 50 years from this day
 DEFAULT_FIRST_DAY = date(1970, 7, 7)
@@ -536,7 +541,7 @@ def generate_with_pattern(existing_values, datatype, pattern, min_length, max_le
         bound_values = [bound for bound in bounds[:4] if bound is not None] + list(bounds[4] or []) + list(bounds[5] or [])
         to_number = _time_scale(datatype, bound_values).to_number
     else:
-        to_number = _python
+        to_number = _number
     lower, upper = _bounds(*bounds, convert=to_number)
 
     def acceptable(value):
@@ -553,8 +558,7 @@ def generate_with_pattern(existing_values, datatype, pattern, min_length, max_le
         text = _randone(parsed)
         value = _candidate_literal(text, datatype)
         number = None if value.ill_typed or str(value) != text else to_number(value)
-        if (number is not None and not isinstance(number, Literal) and _within(number, lower, upper)
-                and acceptable(value)):
+        if number is not None and _within(number, lower, upper) and acceptable(value):
             return value
     warnings.warn(f"No {datatype} value that matches the pattern {pattern} was found within the constraints of the "
                   f"property, so no value is generated.", stacklevel=3)
@@ -687,6 +691,38 @@ def generate_typed_string(existing_values, datatype, min_length, max_length, pat
     return None
 
 
+def datatype_of_bounds(bounds):
+    """
+    The datatype of the values that can be compared with all bounds (literals): the datatype of the bounds, or
+    xsd:integer for all integer datatypes. For numbers of different datatypes, e.g. 1 and 5.5, it is the one that
+    includes all of them. None if there are no bounds, or if no value can be compared with all of them.
+    """
+    datatypes = {XSD.integer if bound.datatype in INTEGER_DATATYPES else bound.datatype
+                 for bound in bounds if isinstance(bound, Literal)}
+    if len(datatypes) == 1:
+        return datatypes.pop()
+    if datatypes and datatypes <= {XSD.integer} | DECIMAL_DATATYPES:
+        return XSD.decimal if datatypes == {XSD.integer, XSD.decimal} else XSD.double
+    return None
+
+
+def _datatype_in_range(existing_values, value_range, less_than, less_than_or_equals, compared_datatype):
+    """
+    The datatype of the values of a property without sh:datatype, or None if nothing determines it. A string can be
+    compared neither with the bounds of a value range, nor with the numbers or dates of another property (sh:lessThan
+    and sh:lessThanOrEquals: `less_than` and `less_than_or_equals` are the values of the property that must have the
+    greater values, and `compared_datatype` is the datatype of the one that must have the lower values).
+    """
+    datatype = (compared_datatype or datatype_of_bounds(value_range)
+                or datatype_of_bounds([*(less_than or []), *(less_than_or_equals or [])]))
+    if datatype in INTEGER_DATATYPES:
+        lowest, highest = _whole_number_bounds(*_bounds(*value_range, less_than, less_than_or_equals))
+        if (lowest is not None and highest is not None
+                and all(number in existing_values for number in range(lowest, highest + 1))):
+            return XSD.decimal  # no (other) whole number is in the range, e.g. between 0 and 1
+    return datatype
+
+
 """
     Generate a random value based on the specified constraints for a given SHACL property.
 
@@ -715,7 +751,8 @@ def generate_typed_string(existing_values, datatype, min_length, max_length, pat
 
 
 def generate_default_value(existing_values, datatype, min_exclusive, min_inclusive, max_exclusive, max_inclusive, min_length, max_length,
-                           pattern, equals, disjoint, less_than, less_than_or_equals, path, sh_class):
+                           pattern, equals, disjoint, less_than, less_than_or_equals, path, sh_class,
+                           compared_datatype=None):
 
     # Return specified value if 'equals' constraint is present
     if equals is not None:
@@ -725,29 +762,34 @@ def generate_default_value(existing_values, datatype, min_exclusive, min_inclusi
     cl = str(sh_class).split('/')[-1]
     path = str(path).split('/')[-1]
 
+    if not datatype:
+        datatype = _datatype_in_range(existing_values, (min_exclusive, min_inclusive, max_exclusive, max_inclusive),
+                                      less_than, less_than_or_equals, compared_datatype)
+
     # Apply default datatype and pattern for certain property paths. A datatype is guessed from the name of the
     # property only if the shape gives neither a datatype nor a pattern (a pattern describes the form of the values,
-    # e.g. ^[0-9]{3}-[0-9]{4}$ for a phoneNumber, which is not an integer).
+    # e.g. ^[0-9]{3}-[0-9]{4}$ for a phoneNumber, which is not an integer). The default patterns are for strings.
     guess_datatype = not datatype and not pattern
+    guess_pattern = not pattern and datatype not in ORDERED_DATATYPES and datatype != XSD.boolean
     if ('date' in path or 'Date' in path) and guess_datatype:
         datatype = XSD.date
     elif ('number' in path or 'Number' in path) and guess_datatype:
         datatype = XSD.integer
 
     # Apply default patterns for certain property paths
-    elif 'email' in path and not pattern:
+    elif 'email' in path and guess_pattern:
         # e.g. lena.ross42@example.com (a dot is written as [.], since . matches any character)
         pattern = '^[a-z]{3,10}([._][a-z]{3,10})?[0-9]{0,2}@' + EMAIL_DOMAIN.replace('.', '[.]') + '$'
-    elif 'telephone' in path and not pattern:
+    elif 'telephone' in path and guess_pattern:
         # e.g. (339) 217-3216 or 847-135-0049
         pattern = '^([(][0-9]{3}[)] |[0-9]{3}-)[0-9]{3}-[0-9]{4}$'
 
     # Special handling for certain properties and their constraints
     if cl == 'Person':
-        if 'taxID' == path and not pattern:
+        if 'taxID' == path and guess_pattern:
             pattern = '[0-9]{9}'
     if cl == 'Book':
-        if 'isbn' in path and not pattern:
+        if 'isbn' in path and guess_pattern:
             pattern = '[0-9]{3}-[0-9]-[0-9]{2}-[0-9]{6}-[0-9]'
         elif 'numberOfPages' in path and guess_datatype:
             datatype = XSD.integer
@@ -759,8 +801,7 @@ def generate_default_value(existing_values, datatype, min_exclusive, min_inclusi
             datatype = XSD.integer
 
     # Generate values based on datatype and constraints
-    if (datatype in INTEGER_DATATYPES or datatype in DECIMAL_DATATYPES or datatype == XSD.boolean
-            or datatype in TEMPORAL_DATATYPES):
+    if datatype in ORDERED_DATATYPES or datatype == XSD.boolean:
         bounds = (min_exclusive, min_inclusive, max_exclusive, max_inclusive, less_than, less_than_or_equals)
 
         def generate():

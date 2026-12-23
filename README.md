@@ -133,7 +133,7 @@ Datatypes:
 - string-based types (`xsd:anyURI`, `xsd:language`, `xsd:token`, `xsd:NCName`, ...), `xsd:hexBinary`, `xsd:base64Binary`, `rdf:HTML`, `rdf:XMLLiteral`
 - other datatypes (e.g. custom ones): random words typed with the datatype, with a warning
 
-For some Schema.org properties of persons, books, movies and TV series (e.g. names, e-mail addresses, genres), realistic values are taken from lists, if they satisfy the constraints of the property. Without `sh:datatype` and `sh:pattern`, a property whose name contains `date` or `number` gets dates or integers, and without `sh:pattern`, a property whose name contains `email` or `telephone` gets values in the form of e-mail addresses or telephone numbers.
+For some Schema.org properties of persons, books, movies and TV series (e.g. names, e-mail addresses, genres), realistic values are taken from lists, if they satisfy the constraints of the property. Without `sh:datatype`, a property with a value range gets values of the datatype of its bounds (e.g. integers for `sh:minInclusive 1`, dates for a bound of type `xsd:date`), and a property that `sh:lessThan` or `sh:lessThanOrEquals` compares with numbers or dates gets numbers or dates too. Without `sh:datatype`, `sh:pattern` and a value range, a property whose name contains `date` or `number` gets dates or integers, and without `sh:pattern`, a property with string values whose name contains `email` or `telephone` gets values in the form of e-mail addresses or telephone numbers.
 
 Known limitations:
 - The constraints are satisfied one value at a time, not solved together, so combinations that leave very few possible values can fail, e.g. a property with `sh:in ( 5 6 )` and `sh:lessThan` another property whose values can be smaller.

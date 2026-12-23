@@ -191,6 +191,43 @@ CASES = [
     case("byte-with-a-lower-bound", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:datatype xsd:byte ;
             sh:minInclusive 100 ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
 
+    # value ranges without sh:datatype: the bounds determine the datatype (strings cannot be compared with them)
+    case("range-of-integers-without-datatype", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ;
+            sh:minInclusive 1 ; sh:maxInclusive 9 ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("range-with-one-bound-without-datatype", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:minInclusive 0 ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:q ; sh:maxExclusive 5.5 ; sh:minCount 1 ] ."""),
+    case("range-with-bounds-of-two-datatypes", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:minInclusive 1 ; sh:maxInclusive 1.5 ; sh:minCount 3 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path ex:q ; sh:minInclusive 0.5 ; sh:maxInclusive 1.5e0 ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("range-without-a-whole-number", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ;
+            sh:minExclusive 0 ; sh:maxExclusive 1 ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
+    case("range-with-too-few-whole-numbers", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ;
+            sh:minInclusive 0 ; sh:maxInclusive 1 ; sh:minCount 4 ; sh:maxCount 4 ] ."""),
+    case("range-with-infinity-as-a-bound", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:minInclusive 0 ; sh:maxInclusive "INF"^^xsd:double ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:q ; sh:datatype xsd:float ; sh:minInclusive "-INF"^^xsd:float ; sh:minCount 1 ] ."""),
+    case("ranges-of-dates-and-times-without-datatype", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:day ; sh:minInclusive "2020-01-01"^^xsd:date ; sh:maxInclusive "2020-01-03"^^xsd:date ;
+                          sh:minCount 3 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path ex:moment ; sh:minExclusive "2020-01-01T00:00:00Z"^^xsd:dateTime ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:hour ; sh:maxInclusive "10:00:00"^^xsd:time ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:duration ; sh:minInclusive "PT1H"^^xsd:dayTimeDuration ; sh:minCount 1 ] ."""),
+    case("range-with-a-pattern-without-datatype", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ;
+            sh:pattern "^[0-9]{3}$" ; sh:minInclusive 200 ; sh:maxInclusive 299 ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
+    case("range-with-a-pattern-that-few-numbers-in-it-match", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ;
+            sh:pattern "^[0-9]{3}$" ; sh:minInclusive -100000 ; sh:maxInclusive 150 ; sh:minCount 1 ; sh:maxCount 1 ] ."""),
+    # the bounds take precedence over the values that are usual for the name of a property
+    case("range-that-does-not-fit-the-name-of-the-property", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:dateCount ; sh:minInclusive 1 ; sh:maxInclusive 9 ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:number ; sh:minExclusive 0.1 ; sh:maxExclusive 0.9 ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:emailCount ; sh:minInclusive 1 ; sh:maxInclusive 9 ; sh:minCount 1 ] ."""),
+    case("ranges-without-datatype-in-lists", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:or ( [ sh:minInclusive 1 ; sh:maxInclusive 9 ] [ sh:minInclusive 20.5 ] ) ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:q ; sh:and ( [ sh:minInclusive 1 ] [ sh:maxInclusive 9.5 ] ) ; sh:minCount 1 ] ."""),
+    case("range-without-datatype-in-a-qualified-value-shape", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ;
+            sh:qualifiedValueShape [ sh:minInclusive 1 ; sh:maxInclusive 9 ] ; sh:qualifiedMinCount 2 ] ."""),
+
     # language-tagged strings
     case("languageIn-uniqueLang", 'ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:languageIn ("en" "de") ; sh:uniqueLang true ; sh:minCount 1 ] .'),
     case("languageIn-uniqueLang-with-as-many-values-as-tags", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ;
@@ -274,6 +311,41 @@ CASES = [
     case("lessThan-other-property-declared-without-datatype", """ex:S a sh:NodeShape ;
             sh:property [ sh:path ex:lo ; sh:datatype xsd:integer ; sh:lessThan ex:hi ] ;
             sh:property [ sh:path ex:hi ; sh:minCount 1 ] ."""),
+    # without sh:datatype, the values of the pair get the datatype of the bounds or of the values of either property
+    case("lessThan-without-datatypes", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:minInclusive 0 ; sh:lessThan ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:hi ; sh:maxInclusive 5 ; sh:minCount 1 ] ."""),
+    case("lessThan-without-datatypes-leaves-no-whole-number", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:minExclusive 0 ; sh:lessThan ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:hi ; sh:maxInclusive 1 ; sh:minCount 1 ] ."""),
+    case("lessThan-with-only-a-maximum-without-datatypes", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:maxInclusive 9 ; sh:lessThan ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:first ; sh:maxExclusive "2020-01-09"^^xsd:date ; sh:lessThanOrEquals ex:last ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:last ; sh:minCount 1 ] ."""),
+    case("lessThan-this-property-without-datatype", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:lessThan ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:hi ; sh:datatype xsd:integer ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:first ; sh:lessThanOrEquals ex:last ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:last ; sh:datatype xsd:date ; sh:minCount 1 ] ."""),
+    case("lessThan-in-a-chain-of-dates-without-datatypes", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:minInclusive "2020-01-01"^^xsd:date ; sh:lessThan ex:b ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:b ; sh:lessThan ex:c ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:c ; sh:maxInclusive "2020-01-03"^^xsd:date ; sh:minCount 1 ] ."""),
+    case("lessThan-in-a-chain-with-only-a-maximum-without-datatypes", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:maxInclusive 2 ; sh:lessThan ex:b ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:b ; sh:lessThan ex:c ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:c ; sh:minCount 1 ] ."""),
+    # the datatype of this property is not a constraint on the other one
+    case("lessThan-other-property-without-a-whole-number-in-its-range", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:datatype xsd:int ; sh:minInclusive 0 ; sh:lessThan ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:hi ; sh:maxInclusive 0.8 ; sh:minCount 1 ] ."""),
+    case("lessThan-other-property-with-another-datatype-in-sh-or", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:datatype xsd:integer ; sh:lessThan ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:hi ; sh:or ( [ sh:datatype xsd:decimal ] [ sh:datatype xsd:double ] ) ; sh:minCount 1 ] ."""),
+    case("lessThan-other-property-with-another-datatype-in-sh-node", """ex:S a sh:NodeShape ; sh:node ex:T ;
+            sh:property [ sh:path ex:lo ; sh:datatype xsd:integer ; sh:lessThan ex:hi ; sh:minCount 1 ] .
+        ex:T a sh:NodeShape ; sh:property [ sh:path ex:hi ; sh:datatype xsd:decimal ; sh:minCount 1 ] ."""),
     case("disjoint-keeps-constraints-of-other-property", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:a ; sh:disjoint ex:b ] ;
             sh:property [ sh:path ex:b ; sh:datatype xsd:integer ; sh:minInclusive 5 ; sh:maxInclusive 9 ] ."""),
     # a property that needs the values of another one is generated after it; generation must always end
