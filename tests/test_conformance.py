@@ -387,6 +387,66 @@ CASES = [
     case("lessThan-other-property-with-another-datatype-in-sh-node", """ex:S a sh:NodeShape ; sh:node ex:T ;
             sh:property [ sh:path ex:lo ; sh:datatype xsd:integer ; sh:lessThan ex:hi ; sh:minCount 1 ] .
         ex:T a sh:NodeShape ; sh:property [ sh:path ex:hi ; sh:datatype xsd:decimal ; sh:minCount 1 ] ."""),
+    # strings are ordered by their characters
+    case("lessThan-strings", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:datatype xsd:string ; sh:lessThan ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:hi ; sh:datatype xsd:string ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:first ; sh:lessThanOrEquals ex:last ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:last ; sh:minCount 1 ] ."""),
+    case("lessThan-strings-with-several-values", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:lessThan ex:hi ; sh:minCount 5 ] ;
+            sh:property [ sh:path ex:hi ; sh:minCount 3 ] ."""),
+    case("lessThan-strings-of-other-datatypes", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:datatype xsd:token ; sh:lessThan ex:b ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:b ; sh:datatype xsd:token ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:c ; sh:datatype xsd:anyURI ; sh:lessThan ex:d ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:d ; sh:datatype xsd:anyURI ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:e ; sh:datatype xsd:language ; sh:lessThan ex:f ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:f ; sh:datatype xsd:language ; sh:minCount 1 ] ."""),
+    case("lessThan-strings-with-language-tags", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:datatype rdf:langString ; sh:lessThan ex:hi ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:hi ; sh:languageIn ( "en" "de" ) ; sh:minCount 1 ] ."""),
+    case("lessThan-strings-with-lengths", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:minLength 5 ; sh:maxLength 5 ; sh:lessThan ex:b ; sh:minCount 3 ] ;
+            sh:property [ sh:path ex:b ; sh:maxLength 1 ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:c ; sh:maxLength 1 ; sh:lessThan ex:d ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:d ; sh:minLength 20 ; sh:minCount 1 ] ."""),
+    case("lessThan-strings-with-patterns", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:pattern "^INV-[0-9]{4}$" ; sh:lessThan ex:b ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:b ; sh:pattern "^INV-[0-9]{4}$" ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:c ; sh:pattern "^[0-9]" ; sh:lessThan ex:d ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:d ; sh:datatype xsd:token ; sh:pattern "^[0-9]{3}$" ; sh:minCount 1 ] ."""),
+    case("lessThan-strings-in-a-chain", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:lessThan ex:b ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:b ; sh:lessThan ex:c ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:c ; sh:lessThanOrEquals ex:d ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:d ; sh:minCount 2 ] ."""),
+    case("lessThan-a-given-string", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:lessThan ex:b ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:b ; sh:hasValue "0" ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:c ; sh:lessThan ex:d ; sh:minCount 3 ] ;
+            sh:property [ sh:path ex:d ; sh:in ( "New York" "Vienna" ) ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:e ; sh:lessThanOrEquals ex:f ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:f ; sh:hasValue "" ; sh:maxCount 1 ] ."""),
+    case("lessThan-realistic-values", """ex:S a sh:NodeShape ; sh:targetClass schema:Person ;
+            sh:property [ sh:path schema:givenName ; sh:lessThan schema:familyName ; sh:minCount 1 ] ;
+            sh:property [ sh:path schema:familyName ; sh:lessThanOrEquals ex:name ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:email ; sh:lessThan ex:telephone ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:telephone ; sh:minCount 1 ] ."""),
+    case("value-range-of-strings", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:a ; sh:datatype xsd:string ; sh:minInclusive "M" ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:b ; sh:minExclusive "abc" ; sh:maxExclusive "abd" ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:c ; sh:maxInclusive "M" ; sh:pattern "^[A-Z]{3}$" ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:d ; sh:minInclusive "b" ; sh:maxLength 2 ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:e ; sh:datatype xsd:token ; sh:minInclusive "x"^^xsd:token ; sh:minCount 2 ] ;
+            sh:property [ sh:path ex:f ; sh:minInclusive "abc" ; sh:maxInclusive "abc" ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:email ; sh:maxInclusive "9" ; sh:minCount 1 ] ."""),
+    case("lessThan-strings-with-a-value-range", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:lo ; sh:minInclusive "x" ; sh:lessThan ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:hi ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:first ; sh:minInclusive "b" ; sh:lessThan ex:last ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:last ; sh:maxInclusive "bb" ; sh:minCount 1 ] ."""),
     case("disjoint-keeps-constraints-of-other-property", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:a ; sh:disjoint ex:b ] ;
             sh:property [ sh:path ex:b ; sh:datatype xsd:integer ; sh:minInclusive 5 ; sh:maxInclusive 9 ] ."""),
     # a property that needs the values of another one is generated after it; generation must always end

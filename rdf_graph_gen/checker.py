@@ -181,9 +181,9 @@ def _value_set_conforms(graph, focus, values, constraints):
     for other in constraints.get(SH.disjoint, []):
         results.append(not values & set(graph.objects(focus, other)))
     for other in constraints.get(SH.lessThan, []):
-        results.append(all(_compare(v, o, lambda a, b: a < b) for v in values for o in graph.objects(focus, other)))
+        results.append(all(compare(v, o, lambda a, b: a < b) for v in values for o in graph.objects(focus, other)))
     for other in constraints.get(SH.lessThanOrEquals, []):
-        results.append(all(_compare(v, o, lambda a, b: a <= b) for v in values for o in graph.objects(focus, other)))
+        results.append(all(compare(v, o, lambda a, b: a <= b) for v in values for o in graph.objects(focus, other)))
     if Literal(True) in constraints.get(SH.uniqueLang, []):
         languages = [value.language.lower() for value in values if isinstance(value, Literal) and value.language]
         results.append(len(languages) == len(set(languages)))
@@ -217,7 +217,7 @@ def _value_conforms(graph, value, shape, dictionary, depth, in_property_shape):
     return all_hold(results)
 
 
-def _compare(value, bound, holds):
+def compare(value, bound, holds):
     """A comparison of two literals; values that cannot be compared (e.g. a string and a number) do not satisfy it."""
     if not isinstance(value, Literal) or not isinstance(bound, Literal):
         return False
@@ -270,10 +270,10 @@ VALUE_CHECKS = {
     SH.datatype: lambda g, v, datatype, c, d, depth: (isinstance(v, Literal) and _datatype(v) == datatype
                                                       and not v.ill_typed),
     SH.nodeKind: lambda g, v, kind, c, d, depth: has_node_kind(v, {kind}),
-    SH.minInclusive: lambda g, v, bound, c, d, depth: _compare(v, bound, lambda a, b: a >= b),
-    SH.minExclusive: lambda g, v, bound, c, d, depth: _compare(v, bound, lambda a, b: a > b),
-    SH.maxInclusive: lambda g, v, bound, c, d, depth: _compare(v, bound, lambda a, b: a <= b),
-    SH.maxExclusive: lambda g, v, bound, c, d, depth: _compare(v, bound, lambda a, b: a < b),
+    SH.minInclusive: lambda g, v, bound, c, d, depth: compare(v, bound, lambda a, b: a >= b),
+    SH.minExclusive: lambda g, v, bound, c, d, depth: compare(v, bound, lambda a, b: a > b),
+    SH.maxInclusive: lambda g, v, bound, c, d, depth: compare(v, bound, lambda a, b: a <= b),
+    SH.maxExclusive: lambda g, v, bound, c, d, depth: compare(v, bound, lambda a, b: a < b),
     SH.minLength: lambda g, v, length, c, d, depth: _length(v) is not None and _length(v) >= int(length),
     SH.maxLength: lambda g, v, length, c, d, depth: _length(v) is not None and _length(v) <= int(length),
     SH.pattern: lambda g, v, pattern, c, d, depth: _pattern_holds(v, pattern, c),

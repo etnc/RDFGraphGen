@@ -869,7 +869,8 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
     # (a < b < c) are handled as well: for integers and dates, a lower bound that this property must be above is raised
     # to the next value first (a >= 0 and a < b give b > 0, so b >= 1, and b < c gives c > 1).
     # The values of the other property also get the datatype of this one, or that of its upper bounds, unless its own
-    # constraints determine their datatype ("compared_datatype": not a constraint, so sh:or can give another one).
+    # constraints determine their datatype ("compared_datatype": not a constraint, so sh:or can give another one). If
+    # they are strings, they should leave room for the values of this property ("has_lower_values").
     for _ in range(len(property_pair_constraint_components)):
         for d in property_pair_constraint_components:
             this = sh_properties.get(property_key(d), d)  # all property shapes of this path, combined
@@ -878,6 +879,7 @@ def shape_to_dictionary(shape, shapes_graph, property_pair_constraint_components
                 if other is None:
                     continue
                 other_dictionary = sh_properties.setdefault(other, {SH.path: other})
+                other_dictionary["has_lower_values"] = True
                 datatype = this.get(SH.datatype) or this.get("compared_datatype")
                 if this.get(SH.minInclusive) is not None:
                     merge_shape_dictionaries(other_dictionary,

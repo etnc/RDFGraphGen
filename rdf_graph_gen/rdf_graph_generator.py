@@ -1,3 +1,4 @@
+import operator
 import random
 import re
 import unicodedata
@@ -9,8 +10,8 @@ from rdflib import Graph, BNode, Literal
 
 from rdf_graph_gen.shacl_mapping_generator import *
 from rdf_graph_gen.value_generators import *
-from rdf_graph_gen.checker import (NOT_CONSTRAINTS, VALUE_CHECKS, all_hold, any_holds, conforms, exactly_one_holds,
-                                   has_node_kind, negation, qualified_value_conforms, value_conforms)
+from rdf_graph_gen.checker import (NOT_CONSTRAINTS, VALUE_CHECKS, all_hold, any_holds, compare, conforms,
+                                   exactly_one_holds, has_node_kind, negation, qualified_value_conforms, value_conforms)
 
 # Counters for the identifiers of generated entities (IRIs) and nested values (blank nodes). They are reset at
 # the start of every batch, so identifiers depend only on the batch, not on the process that generates it.
@@ -2323,6 +2324,8 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             break
         value = with_language(value)
         if (value is not None and value not in disjoint_values and value not in existing
+                and all(compare(value, other, operator.lt) for other in sh_less_than or [])
+                and all(compare(value, other, operator.le) for other in sh_less_than_or_equals or [])
                 and value_conforms(result, value, shape_dictionary, dictionary) is not False):
             return value
 
@@ -2332,7 +2335,8 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
     value = generate_default_value(existing_values, sh_datatype, sh_min_exclusive, sh_min_inclusive, sh_max_exclusive,
                                    sh_max_inclusive, sh_min_length, sh_max_length, sh_pattern, sh_equals, sh_disjoint,
                                    sh_less_than, sh_less_than_or_equals, sh_path, sh_class,
-                                   shape_dictionary.get("compared_datatype"))
+                                   shape_dictionary.get("compared_datatype"),
+                                   shape_dictionary.get("has_lower_values", False))
     return with_language(value)
 
 

@@ -3,15 +3,17 @@ Checks of generated values that validation with pySHACL cannot make: the lexical
 does not check, and value ranges of datatypes whose values SPARQL (and pySHACL) cannot compare.
 """
 import re
+import warnings
 
 import pytest
-from rdflib import Graph, Literal, URIRef
+from rdflib import Graph, Literal, Namespace, URIRef
 
 from support import parse_turtle
 
 from rdf_graph_gen.rdf_graph_generator import generate_graph
 
-P = URIRef("http://example.org/p")
+EX = Namespace("http://example.org/")
+P = EX.p
 
 
 def generated_values(datatype, constraints="", count=3, scale=20):
@@ -194,6 +196,11 @@ def test_values_of_open_patterns_vary():
     assert len(values("^..$")) > 20  # not only the dots themselves
 
 
+def test_values_of_an_open_pattern_with_fewer_strings_than_values():
+    values = generated_values("xsd:anyURI", 'sh:pattern "^(urn:a|urn:b)" ;', count=6, scale=5)
+    assert len(values) == 30 and all(re.fullmatch("urn:[ab][a-z0-9]*", str(value)) for value in values), values
+
+
 @pytest.mark.parametrize("pattern, form", [
     # the name of the entity, if it matches the pattern
     ("^http", r"http://example\.org/ns#Entity_[0-9]+"),
@@ -211,6 +218,143 @@ def test_iris_of_open_patterns(pattern, form):
         sh:property [ sh:path ex:p ; sh:nodeKind sh:IRI ; sh:pattern "{pattern}" ; sh:minCount 1 ; sh:maxCount 1 ] .""")
     values = list(generate_graph(shapes, 20, seed=1).objects(None, P))
     assert len(values) == 20 and all(re.fullmatch(form, str(value)) for value in values), values
+
+
+def strings_that_are_compared(lower, higher="", number=20):
+    """The values of ex:p, which must be less than those of ex:q, and the values of ex:q, for each entity."""
+    data = generate_graph(parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:p ; {lower} sh:lessThan ex:q ; sh:minCount 1 ] ;
+        sh:property [ sh:path ex:q ; {higher} sh:minCount 1 ] ."""), number, seed=1)
+    return [({str(value) for value in data.objects(entity, P)}, {str(value) for value in data.objects(entity, EX.q)})
+            for entity in set(data.subjects(EX.q))]
+
+
+@pytest.mark.parametrize("lower, higher", [
+    ("", ""),
+    ('sh:pattern "^[a-z]{5}$" ;', ""),
+    ('sh:pattern "^[0-9]{4}$" ;', 'sh:pattern "^[0-9]{4}$" ;'),
+    ("sh:datatype xsd:NCName ;", "sh:datatype xsd:NCName ;"),
+    # only a few of the strings of the pattern are possible, so not every attempt finds one
+    ("", 'sh:pattern "^[0-9]{4}$" ; sh:maxInclusive "0050" ;'),
+])
+def test_strings_leave_room_for_the_strings_that_are_less(lower, higher):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        entities = strings_that_are_compared(lower, higher, number=100)
+    assert len(entities) == 100 and all(lo and max(lo) < min(hi) for lo, hi in entities)
+
+
+def test_strings_that_are_less_than_others_vary():
+    entities = strings_that_are_compared("", 'sh:hasValue "Vienna" ; sh:maxCount 1 ;')
+    # some start like the other value, others do not
+    values = {value for lo, _ in entities for value in lo}
+    assert len(values) >= 20 and 0 < sum(value.startswith("V") for value in values) < len(values) / 2
+
+
+@pytest.mark.parametrize("prop, middle", [("p", "a"), ("email", "m")])
+def test_strings_that_are_not_compared_do_not_come_last(prop, middle):
+    shapes = parse_turtle(f"ex:S a sh:NodeShape ; sh:property [ sh:path ex:{prop} ; sh:minCount 1 ; sh:maxCount 1 ] .")
+    values = [str(value) for value in generate_graph(shapes, 50, seed=1).objects(None, EX[prop])]
+    assert len(values) == 50 and sum(value < middle for value in values) > 15
+
+
+@pytest.mark.parametrize("prop, constraint", [
+    ("email", 'sh:maxExclusive "M" ;'),
+    ("telephone", 'sh:minInclusive "M" ;'),
+    ("email", "sh:maxLength 5 ;"),
+])
+def test_the_default_patterns_are_not_used_if_they_do_not_fit_the_constraints(prop, constraint):
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:{prop} ; {constraint} sh:minCount 1 ; sh:maxCount 1 ] .""")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert len(list(generate_graph(shapes, 5, seed=1).objects(None, EX[prop]))) == 5
+
+
+@pytest.mark.parametrize("constraints, limits", [
+    ('sh:lessThan ex:q ;', "before ''"),
+    ('sh:pattern "^[a-z]+$" ; sh:lessThan ex:q ;', "before ''"),
+    ('sh:datatype xsd:token ; sh:lessThan ex:q ;', "before ''"),
+    ('sh:minInclusive "d" ; sh:maxInclusive "b" ;', "from 'd' and up to 'b'"),
+    ('sh:minExclusive "b" ; sh:maxExclusive "b" ;', "after 'b' and before 'b'"),
+    ('sh:pattern "^[a-z]{3}$" ; sh:minInclusive "zzzz" ;', "from 'zzzz'"),
+    ('sh:minInclusive "abc" ; sh:maxInclusive "abc" ; sh:minLength 5 ;', "from 'abc' and up to 'abc'"),
+])
+def test_warning_if_no_string_is_within_the_bounds(constraints, limits):
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:p ; {constraints} sh:minCount 1 ; sh:maxCount 1 ] ;
+        sh:property [ sh:path ex:q ; sh:hasValue "" ; sh:maxCount 1 ] .""")
+    with pytest.warns(UserWarning, match=re.escape(f"No new string {limits} (in the order of the characters)")):
+        assert not list(generate_graph(shapes, 1, seed=1).objects(None, P))
+
+
+@pytest.mark.parametrize("datatype", ["", "sh:datatype xsd:token ;"])
+def test_one_warning_for_a_value_that_others_must_be_less_than(datatype):
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:p ; sh:lessThan ex:q ; sh:minCount 0 ; sh:maxCount 1 ] ;
+        sh:property [ sh:path ex:q ; {datatype} sh:minInclusive "d" ; sh:maxInclusive "b" ; sh:minCount 1 ; sh:maxCount 1 ] .""")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert not list(generate_graph(shapes, 1, seed=1).objects(None, EX.q))
+    assert len([warning for warning in caught if "No new string" in str(warning.message)]) == 1
+
+
+def test_warning_if_there_are_fewer_strings_within_the_bounds_than_values():
+    shapes = parse_turtle("""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:p ; sh:minInclusive "b" ; sh:maxInclusive "b" ; sh:minCount 2 ] .""")
+    with pytest.warns(UserWarning, match="No new string from 'b' and up to 'b'"):
+        assert list(generate_graph(shapes, 1, seed=1).objects(None, P)) == [Literal("b")]
+
+
+@pytest.mark.parametrize("constraints", [
+    'sh:pattern "^[ab]$" ;', "sh:maxLength 0 ;", 'sh:datatype xsd:token ; sh:pattern "^[ab]$" ;',
+])
+def test_no_warning_about_bounds_without_bounds(constraints):
+    shapes = parse_turtle(f"ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; {constraints} sh:minCount 3 ] .")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert list(generate_graph(shapes, 1, seed=1).objects(None, P))
+    assert not [warning for warning in caught if "No new string" in str(warning.message)]
+
+
+@pytest.mark.parametrize("constraints, form", [
+    # nothing is added to the strings of a pattern just because many of them are not within the bounds
+    ('sh:pattern "[0-9]{4}" ; sh:maxInclusive "0500" ;', "0[0-5][0-9]{2}"),
+    ('sh:datatype xsd:token ; sh:pattern "[0-9]{4}" ; sh:maxInclusive "0500" ;', "0[0-5][0-9]{2}"),
+    ('sh:minExclusive "http://example.org/a" ; sh:maxExclusive "http://example.org/b" ; sh:maxLength 21 ;',
+     "http://example.org/a[A-Za-z0-9]"),
+])
+def test_strings_within_narrow_bounds(constraints, form):
+    shapes = parse_turtle(f"ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; {constraints} sh:minCount 1 ; sh:maxCount 1 ] .")
+    values = [str(value) for value in generate_graph(shapes, 20, seed=1).objects(None, P)]
+    assert len(values) == 20 and all(re.fullmatch(form, value) for value in values), values
+
+
+@pytest.mark.parametrize("constraints, other", [
+    ("sh:minInclusive 5 ; sh:maxInclusive 10 ;", ""),
+    ("sh:minInclusive true ; sh:maxInclusive false ;", ""),
+    ("sh:lessThan ex:q ;", "sh:nodeKind sh:IRI ;"),
+])
+def test_strings_are_not_compared_with_other_values(constraints, other):
+    # the data cannot conform, but generation must not fail
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:p ; sh:datatype xsd:string ; {constraints} sh:minCount 1 ; sh:maxCount 1 ] ;
+        sh:property [ sh:path ex:q ; {other} sh:minCount 1 ] .""")
+    assert len(list(generate_graph(shapes, 5, seed=1).objects(None, P))) == 5
+
+
+@pytest.mark.parametrize("constraint, other, form", [
+    ("sh:lessThan", "male", "female"),
+    ("sh:lessThanOrEquals", "female", "female"),
+    ("sh:lessThan", "female", "(?!female|male).*"),
+])
+def test_realistic_values_that_are_less_than_others(constraint, other, form):
+    gender = URIRef("http://schema.org/gender")
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ; sh:targetClass schema:Person ;
+        sh:property [ sh:path schema:gender ; {constraint} ex:q ; sh:minCount 1 ; sh:maxCount 1 ] ;
+        sh:property [ sh:path ex:q ; sh:hasValue "{other}" ; sh:maxCount 1 ] .""")
+    values = [str(value) for value in generate_graph(shapes, 20, seed=1).objects(None, gender)]
+    assert len(values) == 20 and all(re.fullmatch(form, value) and value <= other for value in values), values
 
 
 def test_values_from_a_pattern_still_match_it_when_the_data_is_read_again():

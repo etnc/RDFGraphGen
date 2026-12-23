@@ -93,12 +93,19 @@ def _number(bound):
     return value if isinstance(value, (int, float, Decimal)) and Decimal(value).is_finite() else None
 
 
+def _text(bound):
+    """The text of a bound for strings (of any datatype, or with a language tag), or None if it is not a string."""
+    if isinstance(bound, Literal) and bound.datatype not in ORDERED_DATATYPES and bound.datatype != XSD.boolean:
+        return str(bound)
+    return None
+
+
 def _bounds(min_exclusive, min_inclusive, max_exclusive, max_inclusive, less_than, less_than_or_equals,
             convert=_number):
     """
     The strictest lower and upper bound of a value, each as (number, exclusive) or None, from the value range
     constraints and the values of the sh:lessThan and sh:lessThanOrEquals properties. `convert` turns a bound into a
-    number (None: a bound that cannot be used).
+    number, or into a text (_text), as strings are ordered too (None: a bound that cannot be used).
     """
     lower = [(convert(bound), exclusive) for bound, exclusive in ((min_inclusive, False), (min_exclusive, True))
              if bound is not None]
@@ -262,7 +269,7 @@ DURATION_DATATYPES = {XSD.duration, XSD.dayTimeDuration, XSD.yearMonthDuration}
 TEMPORAL_DATATYPES = {XSD.date, XSD.dateTime, XSD.dateTimeStamp, XSD.time,
                       XSD.gYear, XSD.gYearMonth, XSD.gMonth, XSD.gDay, XSD.gMonthDay} | DURATION_DATATYPES
 
-# The datatypes whose values have an order, so that they can have a value range
+# The datatypes of numbers, dates, times and durations (strings are ordered as well, by their characters)
 ORDERED_DATATYPES = INTEGER_DATATYPES.keys() | DECIMAL_DATATYPES | TEMPORAL_DATATYPES
 
 # Without bounds, dates are generated in the 50 years from this day
@@ -570,22 +577,34 @@ def _string_from_pattern(pattern, min_length=None, max_length=None, varied=False
     return None
 
 
-def generate_string(existing_values, min_length, max_length, pattern):
+def generate_string(existing_values, min_length, max_length, pattern, lower=None, upper=None, warn=True):
+    """
+    A random string that matches sh:pattern, or else of letters and digits, with a length and a place in the order of
+    strings within the bounds (lower, upper: see _bounds), that is not one of existing_values. If none is found, the
+    result is None, with a warning if `warn` is set.
+    """
     min_length = None if min_length is None else int(min_length)
     max_length = None if max_length is None else int(max_length)
 
     # If pattern is present, generate a literal using it. Try to find a value that has not been generated yet.
     if pattern:
-        for i in range(100):
-            text = _string_from_pattern(pattern, min_length, max_length, varied=i >= 10)
+        repeated = 0
+        for _ in range(100):
+            text = _string_from_pattern(pattern, min_length, max_length, varied=repeated >= 10)
             if text is None:
-                warnings.warn(f"No value of the pattern {pattern} with a length "
-                              f"{_length_range(min_length, max_length)} was found, so no value is generated.",
-                              stacklevel=2)
+                if warn:
+                    warnings.warn(f"No value of the pattern {pattern} with a length "
+                                  f"{_length_range(min_length, max_length)} was found, so no value is generated.",
+                                  stacklevel=2)
                 return None
-            if text not in existing_values:
+            if text in existing_values:
+                repeated += 1
+            elif _within(text, lower, upper):
                 return Literal(text)
+        if warn and repeated < 100:
+            _warn_of_no_string(lower, upper)
         return None
+    required_length = min_length, max_length
 
     if min_length is not None:
         if max_length is not None:
@@ -602,19 +621,39 @@ def generate_string(existing_values, min_length, max_length, pattern):
             min_length, max_length = 8, 15
 
     # If a pattern is not present, use this one
-    pattern = '^([a-zA-Z0-9])*'
-    # Try to find a value that is not allready generated 10 times, if u cant, give up.
-    for i in range(10):
+    letters_and_digits = parse('^([a-zA-Z0-9])*')
+    # Try to find a value that is not allready generated 10 times, if u cant, give up. With bounds, more often, also
+    # with strings that start like one of the bounds (e.g. abc7 between abc and abd)
+    limits = [bound[0] for bound in (lower, upper) if bound is not None]
+    for i in range(200 if limits else 10):
         length = random.randint(min_length, max_length)
         strp = ''
         while len(strp) < length:
-            strp = strp + _randone(parse(pattern))
+            strp = strp + _randone(letters_and_digits)
         if len(strp) > length:
             strp = strp[:length]
-        if strp not in existing_values:
+        if i % 2 and limits:
+            limit = random.choice(limits)
+            start = limit[:random.choice((len(limit), random.randint(0, len(limit))))]
+            strp = (start + strp[:random.randint(0, length)])[:required_length[1]]
+            if not _has_length(strp, *required_length):
+                continue
+        if strp not in existing_values and _within(strp, lower, upper):
             return Literal(strp)
-
+    # There may be only a few such strings, e.g. only the bound itself, or only an empty string before 0
+    for text in (limit[:end] for limit in limits for end in range(len(limit), -1, -1)):
+        if text not in existing_values and _within(text, lower, upper) and _has_length(text, *required_length):
+            return Literal(text)
+    if warn and limits:
+        _warn_of_no_string(lower, upper)
     return None
+
+
+def _warn_of_no_string(lower, upper):
+    limits = [f"{'after' if bound[1] else 'from'} {bound[0]!r}" for bound in (lower,) if bound is not None]
+    limits += [f"{'before' if bound[1] else 'up to'} {bound[0]!r}" for bound in (upper,) if bound is not None]
+    warnings.warn(f"No new string {' and '.join(limits)} (in the order of the characters) was found within the "
+                  f"constraints of the property, so no value is generated.", stacklevel=3)
 
 
 def _candidate_literal(text, datatype):
@@ -631,7 +670,7 @@ def _candidate_literal(text, datatype):
 
 
 def _within(number, lower, upper):
-    """Whether a number is within the bounds given by _bounds."""
+    """Whether a number (or a text) is within the bounds given by _bounds."""
     if lower is not None and (number < lower[0] or (lower[1] and number == lower[0])):
         return False
     return upper is None or not (number > upper[0] or (upper[1] and number == upper[0]))
@@ -766,20 +805,22 @@ def generate_iri(patterns, min_length, max_length, base_iri, is_new):
     return None
 
 
-def generate_typed_string(existing_values, datatype, min_length, max_length, pattern):
+def generate_typed_string(existing_values, datatype, min_length, max_length, pattern, lower=None, upper=None,
+                          warn=True):
     """
     A value of a datatype whose values are written as strings (e.g. xsd:token, xsd:anyURI, xsd:hexBinary), typed
     with the datatype. With sh:pattern, the value is generated from the pattern; for datatypes whose values have a
     certain form (e.g. xsd:anyURI), a usual value that matches the pattern is preferred if the pattern is open (e.g.
     ^http). Values of other datatypes (e.g. custom datatypes) are random words, with a warning. sh:minLength and
-    sh:maxLength apply to the whole lexical form (e.g. including the http://example.org/ of an xsd:anyURI value).
+    sh:maxLength apply to the whole lexical form (e.g. including the http://example.org/ of an xsd:anyURI value), and
+    so do lower and upper (see generate_string, also for `warn`).
     """
     min_length = None if min_length is None else int(min_length)
     max_length = None if max_length is None else int(max_length)
     usual_form = pattern and datatype in DATATYPES_WITH_A_FORM and _parsed_pattern(pattern).is_open
     if pattern and not usual_form:
         def lexical_form():
-            return _string_from_pattern(pattern, min_length, max_length, varied=attempt >= 5)
+            return _string_from_pattern(pattern, min_length, max_length, varied=repeated >= 5)
     elif datatype == XSD.language:
         tags = [tag for tag in LANGUAGE_TAGS if _has_length(tag, min_length, max_length)]
 
@@ -817,7 +858,7 @@ def generate_typed_string(existing_values, datatype, min_length, max_length, pat
 
         def lexical_form():
             candidates = [usual() for _ in range(50)]
-            text = _string_from_pattern(pattern, min_length, max_length, varied=attempt >= 5)
+            text = _string_from_pattern(pattern, min_length, max_length, varied=repeated >= 5)
             if datatype != XSD.anyURI:
                 parsed = _parsed_pattern(pattern)
                 candidates += [_completed(_randone(parsed.items_with_dots), value, parsed)
@@ -829,17 +870,23 @@ def generate_typed_string(existing_values, datatype, min_length, max_length, pat
                          and not _candidate_literal(value, datatype).ill_typed), text)
 
     # Try to find a value that has not been generated yet
-    found_length = False
-    for attempt in range(10):
+    found_length, repeated = False, 0
+    for _ in range(10 if lower is None and upper is None else 200):
         text = lexical_form()
         if text is not None and _has_length(text, min_length, max_length):
             found_length = True
             value = _candidate_literal(text, datatype)
-            if value.toPython() not in existing_values:
+            if value.toPython() in existing_values:
+                repeated += 1
+            elif _within(str(value), lower, upper):
                 return value
+    if not warn:
+        return None
     if not found_length and (min_length is not None or max_length is not None):
         warnings.warn(f"No {datatype} value with a length {_length_range(min_length, max_length)} was found, so no "
                       f"value is generated.", stacklevel=3)
+    elif lower is not None or upper is not None:
+        _warn_of_no_string(lower, upper)
     return None
 
 
@@ -904,7 +951,7 @@ def _datatype_in_range(existing_values, value_range, less_than, less_than_or_equ
 
 def generate_default_value(existing_values, datatype, min_exclusive, min_inclusive, max_exclusive, max_inclusive, min_length, max_length,
                            pattern, equals, disjoint, less_than, less_than_or_equals, path, sh_class,
-                           compared_datatype=None):
+                           compared_datatype=None, has_lower_values=False):
 
     # Return specified value if 'equals' constraint is present
     if equals is not None:
@@ -923,6 +970,7 @@ def generate_default_value(existing_values, datatype, min_exclusive, min_inclusi
     # e.g. ^[0-9]{3}-[0-9]{4}$ for a phoneNumber, which is not an integer). The default patterns are for strings.
     guess_datatype = not datatype and not pattern
     guess_pattern = not pattern and datatype not in ORDERED_DATATYPES and datatype != XSD.boolean
+    required_pattern = pattern
     if ('date' in path or 'Date' in path) and guess_datatype:
         datatype = XSD.date
     elif ('number' in path or 'Number' in path) and guess_datatype:
@@ -978,11 +1026,25 @@ def generate_default_value(existing_values, datatype, min_exclusive, min_inclusi
         warnings.warn(f"No {datatype} value with a length {_length_range(min_length, max_length)} was found, so no "
                       f"value is generated.", stacklevel=2)
         return None
-    elif datatype not in (None, XSD.string, RDF.langString):
-        return generate_typed_string(existing_values, datatype, min_length, max_length, pattern)
 
     # Default case: Generate a string value
-    return generate_string(existing_values, min_length, max_length, pattern)
+    lower, upper = _bounds(min_exclusive, min_inclusive, max_exclusive, max_inclusive, less_than, less_than_or_equals,
+                           convert=_text)
+
+    def generate_text(form, warn=True):
+        if datatype not in (None, XSD.string, RDF.langString):
+            return generate_typed_string(existing_values, datatype, min_length, max_length, form, lower, upper, warn)
+        return generate_string(existing_values, min_length, max_length, form, lower, upper, warn)
+
+    # The default patterns are not constraints: without a value of this form, any other string is fine. If the values
+    # of another property must come before this one (sh:lessThan), this value is the last one of several, as there are
+    # no strings before e.g. an empty one, and only a few before 0.
+    if has_lower_values or pattern != required_pattern:
+        values = [generate_text(pattern, warn=False) for _ in range(16 if has_lower_values else 1)]
+        values = [value for value in values if value is not None]
+        if values:
+            return max(values, key=str)
+    return generate_text(required_pattern)
 
 
 """
