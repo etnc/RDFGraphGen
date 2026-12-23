@@ -1070,10 +1070,10 @@ def _effective_shape(shape, dictionary):
 IRI_NODE_KINDS = {SH.IRI, SH.BlankNodeOrIRI, SH.IRIOrLiteral}
 
 
-def _named_entities(effective):
-    """Whether the entities of a node shape (combined, see _effective_shape) can have IRIs made of a name and an index."""
+def _entities_have_iris(effective):
+    """Whether the entities of a node shape (combined, see _effective_shape) are IRIs, not blank nodes."""
     kind = effective.get(SH.nodeKind)
-    return _iri_form(effective) is None and (kind is None or kind in IRI_NODE_KINDS)
+    return kind is None or kind in IRI_NODE_KINDS
 
 
 def _reusable_shape(effective):
@@ -1082,7 +1082,8 @@ def _reusable_shape(effective):
     IRIs are made of a name and an index, and their shape has no sh:or, sh:xone or sh:not (or sh:and with these), whose
     choice for each entity is not known in another batch.
     """
-    return _named_entities(effective) and not any(effective.get(SH[name]) for name in ("and", "or", "xone", "not"))
+    return (_entities_have_iris(effective) and _iri_form(effective) is None
+            and not any(effective.get(SH[name]) for name in ("and", "or", "xone", "not")))
 
 
 def _reverse_property_allows(effective, step):
@@ -1251,9 +1252,10 @@ def _standalone_shapes(dictionary, top_level):
 class NamingPlan:
     """
     The names of all shapes (see entity_names), the top-level shapes and populations whose entities have IRIs made of
-    their name and an index (named), the top-level shapes that entities are generated for, with the shape dictionaries
-    that they are generated from (standalone, see _standalone_shapes), and, for reuse, the shapes whose entities can be
-    values of a property (link targets, see link_shape) and the populations (those that are not top-level).
+    their name and an index (named; for a top-level shape, if they satisfy its sh:pattern and lengths), the top-level
+    shapes that entities are generated for, with the shape dictionaries that they are generated from (standalone, see
+    _standalone_shapes), and, for reuse, the shapes whose entities can be values of a property (link targets, see
+    link_shape) and the populations (those that are not top-level).
     """
     def __init__(self, dictionary, top_level):
         self.dictionary = dictionary
@@ -1265,7 +1267,7 @@ class NamingPlan:
         self.populations = sorted(self.link_targets - set(top_level), key=str)
         self.names = entity_names(set(dictionary) | set(top_level), dictionary)
         self.named = {shape for shape in self.top_level + self.populations
-                      if _named_entities(_effective_shape(shape, dictionary))}
+                      if _entities_have_iris(_effective_shape(shape, dictionary))}
 
     def iri(self, shape, index, base_iri):
         """The IRI of the entity of a shape with this index (from 1), or None if it is not named (see named)."""
@@ -1308,14 +1310,14 @@ def _naming_plan(dictionary, top_level):
     return _NAMING_PLAN[1]
 
 
-# A new entity with an IRI that is not an entity of a top-level shape or a population (and whose IRI has no pattern)
-# gets its name (that of its shape, see entity_names) and an index, e.g. Ticket_3. Batch b of B (batch, batches) gives
-# its j-th entity of a name (numbers) the index offset + (j - 1) * B + b, so the batches interleave their indices
-# without knowing how many entities the others generate, and one batch gives 1, 2, 3, ... The offset is the number of
-# entities of each top-level shape and population (the scale factor) for the names that their entities have too (e.g.
-# Person_1 to Person_N), and 0 for the others (offsets), so that only those entities have the indices 1 to N (which
-# links to existing entities use). The numbers go back with the nodes of a failed attempt (see _checkpoint), so they
-# have no gaps; nothing keeps the removed nodes, so their IRIs can be used again. Outside a generation run (see
+# A new entity with an IRI that is not an entity of a top-level shape or a population (and whose IRI is not generated
+# from a pattern) gets its name (that of its shape, see entity_names) and an index, e.g. Ticket_3. Batch b of B (batch,
+# batches) gives its j-th entity of a name (numbers) the index offset + (j - 1) * B + b, so the batches interleave their
+# indices without knowing how many entities the others generate, and one batch gives 1, 2, 3, ... The offset is the
+# number of entities of each top-level shape and population (the scale factor) for the names that their entities have
+# too (e.g. Person_1 to Person_N), and 0 for the others (offsets), so that only those entities have the indices 1 to N
+# (which links to existing entities use). The numbers go back with the nodes of a failed attempt (see _checkpoint), so
+# they have no gaps; nothing keeps the removed nodes, so their IRIs can be used again. Outside a generation run (see
 # generate_rdf_graphs_from_dictionary), names is None, and such entities are numbered (see _entity_iri).
 _NESTED_NAMES = {"names": None, "offsets": {}, "batch": 1, "batches": 1, "numbers": {}}
 
@@ -1447,29 +1449,29 @@ def _iri_form(shape_dictionary, iri_form=None):
 
 def _new_entity_iri(result, batchID, form=None, name=None):
     """
-    A new IRI for an entity: numbered (e.g. http://example.org/ns#NodeB1_100), or, if its IRI must have a certain
-    form (see _iri_form), generated from it (and remembered under its number, see _entity_iri). With a name (see
-    _nested_name), it is named instead of numbered (see _NESTED_NAMES).
+    A new IRI for an entity: numbered (e.g. http://example.org/ns#NodeB1_100), or, with a name (see _nested_name),
+    named (see _NESTED_NAMES). If the IRI must have a certain form that this one does not have (see _iri_form), it is
+    generated from the form instead (and remembered under its number, see _entity_iri).
     """
     global COUNTER
     number = COUNTER
     COUNTER += 1
-    if form is not None:
+    usual = _entity_iri(result, batchID, number) if name is None else _nested_iri(result, name)
+    if form is not None and not iri_has_form(usual, *form):
         iri = generate_iri(*form, getattr(result, "base_iri", DEFAULT_BASE_IRI),
                            lambda iri: (iri, None, None) not in result and (None, None, iri) not in result)
         if iri is not None:
             if isinstance(result, GeneratedGraph):
                 result.iris_from_constraints[number] = iri
                 result.iri_forms[iri] = (tuple(form[0]), form[1], form[2])
+            if name is not None:
+                _NESTED_NAMES["numbers"][name] -= 1  # the name is not used
             return iri
         warnings.warn(f"No new IRI with the pattern(s) {form[0]} and a length from {form[1]} to {form[2]} was "
                       f"found, so the node gets a {'named' if name is not None else 'numbered'} IRI.", stacklevel=2)
-    if name is not None:
-        iri = _nested_iri(result, name)
-        if isinstance(result, GeneratedGraph):
-            result.iris_from_constraints[number] = iri
-        return iri
-    return _entity_iri(result, batchID, number)
+    if name is not None and isinstance(result, GeneratedGraph):
+        result.iris_from_constraints[number] = usual
+    return usual
 
 
 def _named_entity_iri(result, iri):
@@ -1919,7 +1921,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
 
     # Entities of a named shape are IRIs, and other nodes (e.g. values with nested properties) blank nodes, unless
     # the node kind requires the other kind, or the IRI must have a certain form
-    if iri is not None and not blank and form is None:
+    if iri is not None and not blank and (form is None or iri_has_form(iri, *form)):
         # an entity of a top-level shape or a population (see NamingPlan; sh:or and sh:xone can choose another form)
         node = _named_entity_iri(result, iri)
     elif (shape_name or kinds & {SH.IRI, SH.IRIOrLiteral} or form is not None) and not blank:

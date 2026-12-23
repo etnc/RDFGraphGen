@@ -144,6 +144,75 @@ def test_discarded_candidates_are_not_logged(caplog):
     assert not [record for record in caplog.records if record.name.startswith("rdflib")]
 
 
+@pytest.mark.parametrize("constraints, form", [
+    # a fixed character, or one of a range, where the pattern is open: random characters are added
+    ('sh:pattern "^x"', "x[a-z0-9]{3,8}"),
+    ('sh:pattern "x$"', "[a-z0-9]{3,8}x"),
+    ('sh:pattern "x"', "[a-z0-9]*x[a-z0-9]*"),
+    ('sh:pattern "^[A-Z]"', "[A-Z][a-z0-9]{3,8}"),
+    ('sh:pattern "[A-Z]$"', "[a-z0-9]{3,8}[A-Z]"),
+    ('sh:pattern "^(ab)"', "ab[a-z0-9]{3,8}"),
+    ('sh:pattern "^([0-9]{2}-)"', "[0-9]{2}-[a-z0-9]{3,8}"),
+    ('sh:pattern "(-[0-9]{2})$"', "[a-z0-9]{3,8}-[0-9]{2}"),
+    ('sh:pattern "^foo\\\\b"', "foo-[a-z0-9]{2,7}"),
+    ('sh:pattern "^"', "[a-z0-9]{3,8}"),
+    ('sh:pattern "$"', "[a-z0-9]{3,8}"),
+    ('sh:pattern "^x" ; sh:datatype xsd:token', "x[a-z0-9]{3,8}"),
+    # other patterns can be meant for the whole value
+    ('sh:pattern "[0-9]{4}"', "[0-9]{4}"),
+    ('sh:pattern "[0-9]"', "[0-9]"),
+    ('sh:pattern "^[A-Z]{3}"', "[A-Z]{3}"),
+    ('sh:pattern "red|green"', "red|green"),
+    ('sh:pattern "^(M|F)"', "M|F"),
+    # a dot next to a fixed character is meant as a dot
+    ('sh:pattern "^http://example.org/"', r"http://example\.org/[a-z0-9]{3,8}"),
+    ('sh:pattern "^[a-z]{2}.example$"', r"[a-z]{2}\.example"),
+    ('sh:pattern "^(v1.2|v1.3)$"', r"v1\.[23]"),
+    ('sh:pattern "^(a.b|cd)$"', r"a\.b|cd"),
+    ('sh:pattern "^[0-9]..$"', "[0-9].."),
+    # values of a certain form
+    ('sh:pattern "^http" ; sh:datatype xsd:anyURI', "http://example.org/[a-zA-Z0-9]+"),
+    ('sh:pattern "^https" ; sh:datatype xsd:anyURI', "https://example.org/[a-z0-9]*"),
+    ('sh:pattern "^https://" ; sh:datatype xsd:anyURI', "https://example.org/[a-z0-9]+"),
+    ('sh:pattern "^/docs/" ; sh:datatype xsd:anyURI', "/docs/[a-z0-9]{3,8}"),
+    ('sh:pattern "^en" ; sh:datatype xsd:language', "en|en-US|en-GB"),
+    ('sh:pattern "^ab" ; sh:datatype xsd:hexBinary', "ab([0-9a-f]{2})*"),
+    ('sh:pattern "^abc" ; sh:datatype xsd:hexBinary', "abc[0-9a-f]([0-9a-f]{2})*"),
+    ('sh:pattern "^[0-9a-f]{4}$" ; sh:datatype xsd:hexBinary', "[0-9a-f]{4}"),
+])
+def test_values_of_open_patterns(constraints, form):
+    shapes = parse_turtle(f"ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; {constraints} ; sh:minCount 1 ; sh:maxCount 1 ] .")
+    values = [str(value) for value in generate_graph(shapes, 20, seed=1).objects(None, P)]
+    assert len(values) == 20 and all(re.fullmatch(form, value) for value in values), values
+
+
+def test_values_of_open_patterns_vary():
+    def values(pattern):
+        shapes = parse_turtle(f'ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:pattern "{pattern}" ; sh:minCount 1 ] .')
+        return {str(value) for value in generate_graph(shapes, 30, seed=1).objects(None, P)}
+    assert any(re.fullmatch("[a-z0-9]+@[a-z0-9]+", value) for value in values("@"))
+    assert len(values("^..$")) > 20  # not only the dots themselves
+
+
+@pytest.mark.parametrize("pattern, form", [
+    # the name of the entity, if it matches the pattern
+    ("^http", r"http://example\.org/ns#Entity_[0-9]+"),
+    ("example", r"http://example\.org/ns#Entity_[0-9]+"),
+    # otherwise an IRI from the pattern: complete, or with the host of the names, or relative to them
+    ("^http://data.example.com/", r"http://data\.example\.com/[a-z0-9]{3,8}"),
+    ("^urn:isbn:", "urn:isbn:[a-z0-9]{3,8}"),
+    ("^https", r"https://example\.org/[a-z0-9]*"),
+    ("^https://www", r"https://www[a-z0-9]{3,8}"),
+    ("/id/[0-9]{3}$", r"http://example\.org/id/[0-9]{3}"),
+    ("Q[0-9]{3}$", r"http://example\.org/Q[0-9]{3}"),
+])
+def test_iris_of_open_patterns(pattern, form):
+    shapes = parse_turtle(f"""ex:S a sh:NodeShape ;
+        sh:property [ sh:path ex:p ; sh:nodeKind sh:IRI ; sh:pattern "{pattern}" ; sh:minCount 1 ; sh:maxCount 1 ] .""")
+    values = list(generate_graph(shapes, 20, seed=1).objects(None, P))
+    assert len(values) == 20 and all(re.fullmatch(form, str(value)) for value in values), values
+
+
 def test_values_from_a_pattern_still_match_it_when_the_data_is_read_again():
     # rdflib normalizes lexical forms when it reads data (e.g. 04821 becomes 4821), so values from a pattern must
     # be in canonical form

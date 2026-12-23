@@ -6,14 +6,16 @@ import math
 import random
 import string
 from exrex import *
-from exrex import _randone
+from exrex import _randone, sre_parse
 from rdflib import RDF, XSD, Literal, URIRef, Namespace
 import re
 from collections import namedtuple
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from functools import lru_cache
 from rdf_graph_gen.shacl_mapping_generator import SCH, schema_name, schema_namespace
 from importlib.resources import files
+from urllib.parse import urljoin, urlsplit
 import warnings
 
 """
@@ -449,33 +451,140 @@ def _length_range(min_length, max_length):
     return f"at least {min_length}" if max_length is None else f"from {min_length} to {max_length}"
 
 
+def _with_dots(items):
+    """
+    The items of a parsed pattern in which a single . next to a fixed character stands for a dot, as is meant in e.g.
+    ^http://example.org/, although it matches any character.
+    """
+    items = list(items)
+    fixed = [kind == sre_parse.LITERAL for kind, _ in items] + [False]
+    for i, (kind, value) in enumerate(items):
+        if kind == sre_parse.ANY and (fixed[i - 1] or fixed[i + 1]):
+            items[i] = (sre_parse.LITERAL, ord("."))
+        elif kind == sre_parse.SUBPATTERN:
+            items[i] = (kind, (*value[:-1], _with_dots(value[-1])))
+        elif kind == sre_parse.BRANCH:
+            items[i] = (kind, (value[0], [_with_dots(branch) for branch in value[1]]))
+    return items
+
+
+def _end_of_pattern(items, anchors):
+    """
+    How a pattern ends, for its items from this end on: "closed" (with one of the anchors, e.g. $), "fixed" (with a
+    fixed character, or it has no characters at all), "class" (with one character of a range, e.g. [A-Z]) or "other".
+    """
+    for kind, value in items:
+        if kind == sre_parse.AT and value in anchors:
+            return "closed"
+        if kind == sre_parse.LITERAL:
+            return "fixed"
+        if kind == sre_parse.IN and any(part in (sre_parse.RANGE, sre_parse.CATEGORY) for part, _ in value):
+            return "class"
+        if kind == sre_parse.SUBPATTERN:
+            step = 1 if sre_parse.AT_BEGINNING in anchors else -1
+            return _end_of_pattern(list(value[-1])[::step], anchors)
+        if kind not in (sre_parse.AT, sre_parse.ASSERT, sre_parse.ASSERT_NOT):
+            return "other"
+    return "fixed"
+
+
+_Pattern = namedtuple("_Pattern", "items items_with_dots start end is_open")
+
+
+@lru_cache(maxsize=1024)
+def _parsed_pattern(pattern):
+    """
+    A pattern of sh:pattern: its parsed items, how it starts and ends (see _end_of_pattern), and whether it is open,
+    i.e. whether other characters can come before or after the strings that it describes.
+    """
+    items = list(parse(pattern))
+    start = _end_of_pattern(items, (sre_parse.AT_BEGINNING, sre_parse.AT_BEGINNING_STRING))
+    end = _end_of_pattern(items[::-1], (sre_parse.AT_END, sre_parse.AT_END_STRING))
+    return _Pattern(items, _with_dots(items), start, end, start != "closed" or end != "closed")
+
+
+def _extended(text, pattern, before, after, min_length, max_length):
+    """
+    A text that matches a pattern, with random characters before or after it (as many as the lengths need and allow),
+    or None if it does not match the pattern then (e.g. x followed by other characters does not match ^x$).
+    """
+    size = random.randint(3, 8)
+    if min_length is not None:
+        size = max(size, min_length - len(text))
+    if max_length is not None:
+        size = min(size, max_length - len(text))
+    if size < 1:
+        return None
+    word = "".join(random.choice(string.ascii_lowercase + string.digits) for _ in range(size))
+    cut = 0 if not before else size if not after else random.randint(0, size)
+    start, end = word[:cut], word[cut:]
+    # a pattern can end at a word boundary (e.g. ^foo\b), so that no letter can follow
+    for candidate in (start + text + end, (start and start[:-1] + "-") + text + (end and "-" + end[1:])):
+        if re.search(pattern, candidate):
+            return candidate
+    return None
+
+
+def _completed(text, usual, parsed):
+    """
+    A text generated from an open pattern, completed with (a part of) a usual value of the datatype where the pattern
+    is open: e.g. 2021 and 1987-08-12 give 2021-08-12 for ^2021. The result can be an invalid value.
+    """
+    return random.choice(([text + usual, text + usual[len(text):]] if parsed.end != "closed" else [])
+                         + ([usual + text, usual[:-len(text)] + text] if parsed.start != "closed" else []))
+
+
+def _string_from_pattern(pattern, min_length=None, max_length=None, varied=False, before=True):
+    """
+    A random string that matches sh:pattern and has the required length, or None if none is found.
+    sh:pattern has to match only a part of a value, so other characters can come before it, unless it begins with ^,
+    and after it, unless it ends with $. A pattern with a fixed character at such an open end (e.g. ^x or
+    ^https://example.org/) or with one character of a range (e.g. ^[A-Z]) describes how the values begin or end, so
+    random characters are added there. Other patterns (e.g. [0-9]{4} or red|green) are extended only if the string is
+    too short, or if `varied` is true: when the strings of the pattern itself are used up.
+    before: whether characters can be added before the string (not for an IRI, see _iris_from_text).
+    """
+    parsed = _parsed_pattern(pattern)
+    items = parsed.items if varied else parsed.items_with_dots
+    start, end = parsed.start, parsed.end
+    # with sh:minLength or sh:maxLength, the repetitions in the pattern are limited to the maximum length, and
+    # strings of another length are discarded
+    limit = 20 if min_length is None and max_length is None else (
+        max_length + 1 if max_length is not None else max(20, min_length + 10))
+    for _ in range(100):
+        text = _randone(items, limit)
+        short = min_length is not None and len(text) < min_length
+        if parsed.is_open:
+            ends = [(before and (start == "fixed" or (start == "class" and end == "closed")),
+                     end == "fixed" or (end == "class" and start == "closed"))]
+            if varied or short:
+                ends += [(False, True), (before, False)]
+            for add_before, add_after in ends:
+                extended = (_extended(text, pattern, add_before, add_after, min_length, max_length)
+                            if add_before or add_after else None)
+                if extended is not None:
+                    text = extended
+                    break
+        if _has_length(text, min_length, max_length):
+            return text
+    return None
+
+
 def generate_string(existing_values, min_length, max_length, pattern):
     min_length = None if min_length is None else int(min_length)
     max_length = None if max_length is None else int(max_length)
 
-    # If pattern is present, generate a literal using it.
-    # Try to find a value that is not allready generated 10 times, if u cant, give up.
-    if pattern and min_length is None and max_length is None:
-        for i in range(10):
-            literal = _randone(parse(pattern))
-            if literal not in existing_values:
-                return Literal(literal)
-        return None
+    # If pattern is present, generate a literal using it. Try to find a value that has not been generated yet.
     if pattern:
-        # with sh:minLength or sh:maxLength: the repetitions in the pattern are limited to the maximum length, and
-        # values of another length are discarded
-        parsed = parse(pattern)
-        limit = max_length + 1 if max_length is not None else max(20, min_length + 10)
-        found_length = False
         for i in range(100):
-            literal = _randone(parsed, limit)
-            if _has_length(literal, min_length, max_length):
-                found_length = True
-                if literal not in existing_values:
-                    return Literal(literal)
-        if not found_length:
-            warnings.warn(f"No value of the pattern {pattern} with a length {_length_range(min_length, max_length)} "
-                          f"was found, so no value is generated.", stacklevel=2)
+            text = _string_from_pattern(pattern, min_length, max_length, varied=i >= 10)
+            if text is None:
+                warnings.warn(f"No value of the pattern {pattern} with a length "
+                              f"{_length_range(min_length, max_length)} was found, so no value is generated.",
+                              stacklevel=2)
+                return None
+            if text not in existing_values:
+                return Literal(text)
         return None
 
     if min_length is not None:
@@ -533,7 +642,8 @@ def generate_with_pattern(existing_values, datatype, pattern, min_length, max_le
     A value of a datatype other than strings (e.g. xsd:integer) whose lexical form matches sh:pattern and has the
     required length: a value generated as usual (with `generate`) that matches the pattern (e.g. for ^[0-9]+$), or
     else a value generated from the pattern that is a valid value of the datatype within the bounds of the property
-    (e.g. 48213 for ^[0-9]{5}$). `bounds`: the value range constraints and the sh:lessThan(OrEquals) values.
+    (e.g. 48213 for ^[0-9]{5}$), also with a part of a usual value before or after it if the pattern is open there
+    (e.g. 2021-05-17 for ^2021). `bounds`: the value range constraints and the sh:lessThan(OrEquals) values.
     Only values in canonical form are used: rdflib normalizes lexical forms (e.g. 04821 to 4821, 1 to true), also
     when it reads the generated data, so other forms would no longer match the pattern.
     """
@@ -549,13 +659,18 @@ def generate_with_pattern(existing_values, datatype, pattern, min_length, max_le
         return (re.search(pattern, text) is not None and _has_length(text, min_length, max_length)
                 and value.toPython() not in existing_values)
 
+    usual = [""]
     for _ in range(20):
         value = generate()
         if value is not None and acceptable(value):
             return value
-    parsed = parse(pattern)
-    for _ in range(200):
-        text = _randone(parsed)
+        if value is not None:
+            usual.append(str(value))
+    parsed = _parsed_pattern(pattern)
+    for i in range(200):
+        text = _randone(parsed.items_with_dots if i < 100 else parsed.items)
+        if parsed.is_open and i % 2:
+            text = _completed(text, random.choice(usual), parsed)
         value = _candidate_literal(text, datatype)
         number = None if value.ill_typed or str(value) != text else to_number(value)
         if number is not None and _within(number, lower, upper) and acceptable(value):
@@ -600,50 +715,71 @@ BINARY_DATATYPES = {
 }
 
 
+# The string-based datatypes whose values have a certain form, unlike e.g. xsd:token
+DATATYPES_WITH_A_FORM = {XSD.anyURI, XSD.language, *BINARY_DATATYPES}
+
+
 ABSOLUTE_IRI = r"[A-Za-z][A-Za-z0-9+.-]*:[^\s<>\"{}|\\^`]+"
+
+
+def iri_has_form(iri, patterns, min_length, max_length):
+    """Whether the text of an IRI matches sh:pattern (all of patterns) and has a length within the bounds."""
+    return (_has_length(str(iri), min_length, max_length)
+            and all(re.search(str(pattern), str(iri)) for pattern in patterns))
+
+
+def _iris_from_text(text, base_iri):
+    """
+    The absolute IRIs that a string generated from a pattern can stand for: with the host of the base IRI if it has
+    only a scheme and a word (e.g. https or https://abc), as it is, or relative to the base IRI (e.g. /id/7).
+    """
+    match = re.fullmatch(r"(https?)(?::/{0,2})?([^./:]*)", text)
+    if match:
+        yield f"{match[1]}://{urlsplit(base_iri).netloc or 'example.org'}/{match[2]}"
+    yield text if re.fullmatch(ABSOLUTE_IRI, text) else urljoin(base_iri, text)
 
 
 def generate_iri(patterns, min_length, max_length, base_iri, is_new):
     """
     An IRI for a node whose IRI must match sh:pattern (all of patterns) and have a length within the bounds (None:
     no bound), for which is_new is true (e.g. an IRI that the graph does not use yet), or None if none is found. With
-    a pattern, the IRI is generated from it (it must be an absolute IRI); without one, it is base_iri followed by a
-    random word of a length that fits the bounds.
+    a pattern, the IRI is generated from it (see _iris_from_text); without one, it is base_iri followed by a random
+    word of a length that fits the bounds.
     """
     min_length = None if min_length is None else int(min_length)
     max_length = None if max_length is None else int(max_length)
-    for _ in range(20):
+    for i in range(20):
         if patterns:
-            literal = generate_string(set(), min_length, max_length, patterns[0])
+            text = _string_from_pattern(patterns[0], min_length, max_length, varied=i >= 10, before=False)
+            texts = [] if text is None else _iris_from_text(text, base_iri)
         else:
             word_min = None if min_length is None else max(min_length - len(base_iri), 1)
             word_max = None if max_length is None else max_length - len(base_iri)
             if word_max is not None and word_max < 1:
                 return None
             word = generate_string(set(), word_min, word_max, None)
-            literal = None if word is None else base_iri + str(word)
-        if literal is None:
-            continue
-        text = str(literal)
-        if (re.fullmatch(ABSOLUTE_IRI, text) and _has_length(text, min_length, max_length)
-                and all(re.search(str(pattern), text) for pattern in patterns) and is_new(URIRef(text))):
-            return URIRef(text)
+            texts = [] if word is None else [base_iri + str(word)]
+        for text in texts:
+            if (re.fullmatch(ABSOLUTE_IRI, text) and iri_has_form(text, patterns, min_length, max_length)
+                    and is_new(URIRef(text))):
+                return URIRef(text)
     return None
 
 
 def generate_typed_string(existing_values, datatype, min_length, max_length, pattern):
     """
     A value of a datatype whose values are written as strings (e.g. xsd:token, xsd:anyURI, xsd:hexBinary), typed
-    with the datatype. With sh:pattern, the value is generated from the pattern. Values of other datatypes (e.g.
-    custom datatypes) are random words, with a warning. sh:minLength and sh:maxLength apply to the whole lexical form
-    (e.g. including the http://example.org/ of an xsd:anyURI value).
+    with the datatype. With sh:pattern, the value is generated from the pattern; for datatypes whose values have a
+    certain form (e.g. xsd:anyURI), a usual value that matches the pattern is preferred if the pattern is open (e.g.
+    ^http). Values of other datatypes (e.g. custom datatypes) are random words, with a warning. sh:minLength and
+    sh:maxLength apply to the whole lexical form (e.g. including the http://example.org/ of an xsd:anyURI value).
     """
     min_length = None if min_length is None else int(min_length)
     max_length = None if max_length is None else int(max_length)
-    if pattern:
+    usual_form = pattern and datatype in DATATYPES_WITH_A_FORM and _parsed_pattern(pattern).is_open
+    if pattern and not usual_form:
         def lexical_form():
-            word = generate_string(set(), min_length, max_length, pattern)
-            return None if word is None else str(word)
+            return _string_from_pattern(pattern, min_length, max_length, varied=attempt >= 5)
     elif datatype == XSD.language:
         tags = [tag for tag in LANGUAGE_TAGS if _has_length(tag, min_length, max_length)]
 
@@ -676,9 +812,25 @@ def generate_typed_string(existing_values, datatype, min_length, max_length, pat
             word = generate_string(set(), word_min, word_max, None)
             return None if word is None else make(str(word))
 
+    if usual_form:
+        usual = lexical_form
+
+        def lexical_form():
+            candidates = [usual() for _ in range(50)]
+            text = _string_from_pattern(pattern, min_length, max_length, varied=attempt >= 5)
+            if datatype != XSD.anyURI:
+                parsed = _parsed_pattern(pattern)
+                candidates += [_completed(_randone(parsed.items_with_dots), value, parsed)
+                               for value in candidates if value]
+            elif text is not None:
+                candidates += _iris_from_text(text, "http://example.org/")
+            return next((value for value in candidates if value and re.search(pattern, value)
+                         and _has_length(value, min_length, max_length)
+                         and not _candidate_literal(value, datatype).ill_typed), text)
+
     # Try to find a value that has not been generated yet
     found_length = False
-    for _ in range(10):
+    for attempt in range(10):
         text = lexical_form()
         if text is not None and _has_length(text, min_length, max_length):
             found_length = True

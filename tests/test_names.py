@@ -4,6 +4,7 @@ entities of a top-level shape have the indices 1 to the scale factor, so that ev
 interleave the indices of the other entities.
 """
 import re
+import warnings
 
 import pytest
 from rdflib import BNode, Graph, Namespace, URIRef
@@ -275,6 +276,38 @@ def test_entities_whose_iris_have_a_pattern_keep_it():
     assert len(set(graph.subjects(ex.part, None))) == 3 and len(set(graph.objects(None, ex.maker))) == 3
     assert all(re.fullmatch("http://example.org/(item|maker)/[0-9]{4}", str(node))
                for node in set(graph.subjects(ex.part, None)) | set(graph.objects(None, ex.maker)))
+
+
+def test_entities_keep_their_names_if_these_satisfy_the_constraints_on_the_iris():
+    shapes = load_shapes("""
+        ex:ItemShape a sh:NodeShape ; sh:targetClass ex:Item ; sh:pattern "^http://example.org/" ; sh:maxLength 60 ;
+            sh:property [ sh:path ex:part ; sh:node ex:PartShape ; sh:minCount 1 ; sh:maxCount 1 ] .
+        ex:PartShape a sh:NodeShape ; sh:pattern "^http" ; sh:minLength 5 ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+    """)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        graph = generate_graph(shapes, 3, seed=1)
+    assert_conforms(validate_generated(shapes, graph))
+    assert named(graph) == names("Item", (1, 2, 3)) | names("Part", (1, 2, 3))
+    # the names are different in all batches
+    dictionary = generate_dictionary_from_shapes_graph(shapes)
+    batches = [named(generate_batch(shapes, dictionary, 2, batch, batches=3, total=6)) for batch in (1, 2, 3)]
+    assert batches[1] == names("Item", (3, 4)) | names("Part", (2, 5))
+    assert len(set.union(*batches)) == sum(map(len, batches)) == 12
+
+
+def test_names_that_do_not_satisfy_the_constraints_on_the_iris_are_not_counted():
+    # sh:xone chooses between IRIs from a pattern and names for the parts; the names are numbered from 1 on
+    shapes = load_shapes("""
+        ex:ItemShape a sh:NodeShape ; sh:targetClass ex:Item ;
+            sh:property [ sh:path ex:part ; sh:node ex:PartShape ; sh:minCount 1 ; sh:maxCount 1 ] .
+        ex:PartShape a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+            sh:xone ( [ sh:pattern "^urn:part:[0-9]{6}$" ] [ sh:pattern "^http" ] ) .
+    """)
+    graph = generate_graph(shapes, 20, seed=1)
+    assert_conforms(validate_generated(shapes, graph))
+    parts = named(graph) - names("Item", range(1, 21))
+    assert 0 < len(parts) < 20 and parts == names("Part", range(1, len(parts) + 1))
 
 
 def test_entities_are_numbered_outside_a_generation_run():

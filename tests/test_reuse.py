@@ -202,6 +202,17 @@ def test_no_population_for_a_shape_whose_entities_cannot_be_reused(variant):
     assert named(graph) - names("Person", (1, 2, 3)) == names("Book", (1, 2, 3))
 
 
+@pytest.mark.parametrize("pattern", ["^https://people[.]example[.]com/[a-z]{6}$", "^http"])
+def test_no_link_to_an_entity_whose_iri_has_a_pattern(pattern):
+    # its IRI may not be its name and index, and another batch does not know which IRI it has: every book gets a new
+    # author, as without reuse
+    shapes = load_shapes(book(person=f'; sh:targetClass ex:Person ; sh:pattern "{pattern}"'))
+    graph = generate_graph(shapes, 5, seed=1, reuse=1)
+    assert_conforms(validate_generated(shapes, graph))
+    authors = set(graph.objects(None, URIRef(EX + "author")))
+    assert len(authors) == 5 and authors == set(graph.subjects(RDF.type, URIRef(EX + "Person")))
+
+
 def test_without_reuse_there_are_no_populations():
     shapes = load_shapes(book())
     graph = generate_graph(shapes, 3, seed=1)

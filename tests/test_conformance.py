@@ -118,6 +118,35 @@ CASES = [
 
     # sh:minLength and sh:maxLength: the length of the lexical form of any value
     case("pattern-with-length", 'ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:pattern "^[a-z]+$" ; sh:maxLength 3 ] .'),
+    # sh:pattern has to match only a part of a value, so a pattern without ^ or $ allows other characters there
+    case("pattern-for-the-beginning", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:pattern "^x" ; sh:minCount 3 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path ex:q ; sh:pattern "^[A-Z]" ; sh:minCount 30 ; sh:maxCount 30 ] ;
+            sh:property [ sh:path ex:r ; sh:pattern "^(INV-)" ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("pattern-for-the-end", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:pattern "x$" ; sh:minCount 3 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path ex:q ; sh:pattern "[.]pdf$" ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("pattern-for-a-part", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:pattern "@" ; sh:minCount 3 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path ex:q ; sh:pattern "" ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("pattern-with-fewer-strings-than-values", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:pattern "^(red|green)" ; sh:minCount 4 ; sh:maxCount 4 ] ;
+            sh:property [ sh:path ex:q ; sh:pattern "^a|b$" ; sh:minCount 4 ; sh:maxCount 4 ] ;
+            sh:property [ sh:path ex:r ; sh:pattern "(red|green)$" ; sh:minCount 4 ; sh:maxCount 4 ] ;
+            sh:property [ sh:path ex:s ; sh:datatype xsd:token ; sh:pattern "^(red|green)" ; sh:minCount 4 ; sh:maxCount 4 ] ."""),
+    case("pattern-at-a-word-boundary", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:pattern "^foo\\\\b" ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("pattern-for-the-beginning-with-length", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:pattern "^x" ; sh:minLength 12 ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:q ; sh:pattern "^x" ; sh:maxLength 3 ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:r ; sh:pattern "^[A-Z]{3}" ; sh:minLength 5 ; sh:maxLength 5 ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:s ; sh:pattern "[0-9]{3}$" ; sh:minLength 5 ; sh:maxLength 5 ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:t ; sh:pattern "^x" ; sh:maxLength 1 ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:u ; sh:pattern "x[a-z]+y" ; sh:maxLength 4 ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
+    case("pattern-with-a-dot", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:pattern "^a.b$" ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+    case("pattern-for-the-beginning-with-language-tags", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ;
+            sh:pattern "^x" ; sh:languageIn ( "en" ) ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
     case("default-email-pattern-with-length", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:email ;
             sh:maxLength 20 ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
 
@@ -190,6 +219,18 @@ CASES = [
             sh:minInclusive 1.5 ; sh:maxInclusive 3.5 ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
     case("byte-with-a-lower-bound", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:datatype xsd:byte ;
             sh:minInclusive 100 ; sh:minCount 3 ; sh:maxCount 3 ] ."""),
+
+    # with a pattern for the beginning or the end only, a part of a usual value completes the value
+    case("numbers-with-a-pattern-for-one-end", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:datatype xsd:integer ; sh:pattern "^9" ; sh:minCount 4 ; sh:maxCount 4 ] ;
+            sh:property [ sh:path ex:q ; sh:datatype xsd:integer ; sh:pattern "7$" ; sh:minCount 8 ; sh:maxCount 8 ] ;
+            sh:property [ sh:path ex:r ; sh:datatype xsd:decimal ; sh:pattern "^9" ; sh:minCount 4 ; sh:maxCount 4 ] ;
+            sh:property [ sh:path ex:s ; sh:datatype xsd:integer ; sh:pattern "^-99" ; sh:minCount 4 ; sh:maxCount 4 ] ;
+            sh:property [ sh:path ex:t ; sh:datatype xsd:integer ; sh:pattern "77$" ; sh:minCount 4 ; sh:maxCount 4 ] ."""),
+    case("dates-with-a-pattern-for-one-end", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:datatype xsd:date ; sh:pattern "^2021" ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:q ; sh:datatype xsd:date ; sh:pattern "-31$" ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:r ; sh:datatype xsd:dateTime ; sh:pattern "^2021-0" ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
 
     # value ranges without sh:datatype: the bounds determine the datatype (strings cannot be compared with them)
     case("range-of-integers-without-datatype", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ;
@@ -443,6 +484,13 @@ CASES = [
             sh:pattern "^https://www[.]wikidata[.]org/entity/Q[1-9][0-9]{0,5}$" ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
     case("iri-values-with-a-maximum-length", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:nodeKind sh:IRI ;
             sh:maxLength 30 ; sh:minCount 1 ] ."""),
+    case("iri-values-with-a-pattern-for-the-beginning", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:nodeKind sh:IRI ; sh:pattern "^https" ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:q ; sh:nodeKind sh:IRI ; sh:pattern "^urn:isbn:" ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:r ; sh:nodeKind sh:IRI ; sh:pattern "^http://data.example.com/" ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
+    case("iri-values-with-a-pattern-for-the-end", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:nodeKind sh:IRI ; sh:pattern "/id/[0-9]+$" ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:q ; sh:nodeKind sh:IRI ; sh:pattern "/doc/" ; sh:minCount 2 ; sh:maxCount 2 ] ."""),
     case("instances-of-a-class-with-a-pattern", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:class ex:Person ;
             sh:pattern "^https://people[.]example[.]com/[a-z]{6}$" ; sh:minCount 1 ] ."""),
     case("entities-of-sh-node-with-a-pattern", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:node ex:T ;
