@@ -600,6 +600,79 @@ def test_recursion_is_limited_and_reuses_earlier_entities(min_count):
             assert any((b, knows, a) in graph for a, b in graph.subject_objects(knows))
 
 
+@pytest.mark.parametrize("operator", ["or", "xone"])
+def test_each_value_is_an_instance_of_one_of_the_classes_in_a_list(operator):
+    shapes = parse_turtle(f"""
+        ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:maxCount 1 ;
+            sh:{operator} ( [ sh:class ex:D ] [ sh:{operator} ( [ sh:class ex:E ] [ sh:class ex:F ] ) ] ) ] .
+        ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+        ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] .
+        ex:FS a sh:NodeShape ; sh:targetClass ex:F ; sh:property [ sh:path ex:f ; sh:minCount 1 ] .
+    """)
+    graph = generate_graph(shapes, 40, seed=1)
+    values = [{str(term)[-1] for term in (*graph.objects(value, RDF.type), *graph.predicates(value))
+               if term != RDF.type} for value in graph.objects(None, URIRef("http://example.org/p"))]
+    # each with the property of the shape that targets its class, and only that one
+    assert len(values) == 40
+    assert {frozenset(value) for value in values} == {frozenset("Dd"), frozenset("Ee"), frozenset("Ff")}
+
+
+@pytest.mark.filterwarnings("ignore:Warning, A Recursive Shape")
+@pytest.mark.parametrize("values", ["sh:class ex:C", "sh:node ex:S", "sh:or ( [ sh:class ex:C ] )",
+                                    "sh:and ( [ sh:node ex:S ] )", "sh:xone ( [ sh:or ( [ sh:class ex:C ] ) ] )"])
+@pytest.mark.parametrize("others", [
+    "sh:or ( [ sh:path ex:a ; sh:minCount 1 ] )",
+    "sh:property [ sh:path ex:a ; sh:maxCount 3 ] ; sh:not [ sh:path ex:a ; sh:minCount 2 ]"])
+def test_the_recursion_limit_counts_each_entity_once(values, others):
+    shapes = parse_turtle(f"""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; {others} ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:maxCount 1 ; {values} ] .
+    """)
+    for seed in range(5):
+        graph = generate_graph(shapes, 1, seed=seed)
+        entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+        assert len(entities) == rdf_graph_generator.RECURSION_LIMIT
+        assert set(graph.objects(None, URIRef("http://example.org/p"))) <= entities
+
+
+@pytest.mark.filterwarnings("ignore:The property path")
+@pytest.mark.parametrize("operator", ["or", "xone"])
+def test_choices_whose_path_is_not_a_property_path_are_not_used(operator):
+    unsupported = "[ sh:path [ ex:notAPath ex:a ] ; sh:minCount 1 ]"
+    for choices, used in ((unsupported, set()), (unsupported + " [ sh:path ex:a ; sh:minCount 1 ]", {"a"})):
+        shapes = parse_turtle(f"""
+            ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ] ; sh:{operator} ( {choices} ) .
+        """)
+        graph = generate_graph(shapes, 5, seed=1)
+        for entity in set(graph.subjects(URIRef("http://example.org/p"))):
+            assert {str(p)[-1] for p in graph.predicates(entity) if p != SH.description} == {"p"} | used
+
+
+@pytest.mark.filterwarnings("error")
+def test_values_of_sh_in_are_used_as_they_are():
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:class ex:D ; sh:in ( ex:a ex:b ) ; sh:minCount 1 ;
+                                            sh:nodeKind sh:IRI ; sh:pattern "^http://example[.]org/[ab]$" ] .
+        ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+    """)
+    values = set(generate_graph(shapes, 20, seed=1).objects(None, URIRef("http://example.org/p")))
+    assert values == {URIRef("http://example.org/a"), URIRef("http://example.org/b")}
+
+
+def test_an_entity_whose_node_kind_is_chosen_from_a_list_is_named_unless_it_is_blank():
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ] ;
+            sh:or ( [ sh:nodeKind sh:BlankNode ] [ sh:nodeKind sh:IRI ] [ sh:pattern "^urn:s:[0-9]{8}$" ] ) .
+    """)
+    entities = set(generate_graph(shapes, 40, seed=1).subjects(URIRef("http://example.org/p")))
+    assert len(entities) == 40
+    blank = {entity for entity in entities if isinstance(entity, BNode)}
+    from_pattern = {entity for entity in entities - blank if entity.startswith("urn:s:")}
+    assert blank and from_pattern
+    named = entities - blank - from_pattern
+    assert named and named <= {URIRef(f"http://example.org/ns#S_{index}") for index in range(1, 41)}
+
+
 KINDS = """
     ex:S a sh:NodeShape ; sh:targetClass ex:C ;
         sh:property [ sh:path ex:kind ; sh:in ( {kinds} ) ; sh:minCount 1 ; sh:maxCount 1 ] {values} .

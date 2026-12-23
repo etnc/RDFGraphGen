@@ -524,7 +524,7 @@ def _node_targets(shape_dictionary, dictionary):
     return names
 
 
-def _with_target_shapes(shape_dictionary, dictionary, shape_name, required=()):
+def _with_target_shapes(shape_dictionary, dictionary, shape_name, required=(), present=()):
     """
     Every node must conform to all shapes that target it, whichever shape it is generated from: the shapes that target
     its classes (sh:targetClass), e.g. those of another shape with the same target class, or of the class of a
@@ -532,8 +532,8 @@ def _with_target_shapes(shape_dictionary, dictionary, shape_name, required=()):
     (sh:targetSubjectsOf, sh:targetObjectsOf), for its own triples (see _node_targets) and, for the values of a property
     shape, for their triples with the node they are a value of (see _value_targets; required: those of the entities of
     sh:node, which are generated from their own shapes). So these shapes are combined with the shape (also for the
-    classes and properties that they add in turn, each shape once). Returns the shape (a combined copy, if shapes were
-    added) and the names of the added shapes.
+    classes and properties that they add in turn, each shape once; present: those that are already combined with it).
+    Returns the shape (a combined copy, if shapes were added) and the names of the added shapes.
     """
     by_class, by_end = _targets(dictionary)
     added = []
@@ -543,7 +543,8 @@ def _with_target_shapes(shape_dictionary, dictionary, shape_name, required=()):
             names += _node_targets(shape_dictionary, dictionary)
             if shape_dictionary.get(SH.path) is not None:
                 names += _value_targets(shape_dictionary, dictionary)
-        names = [name for name in dict.fromkeys(names) if name != shape_name and name not in added]
+        names = [name for name in dict.fromkeys(names)
+                 if name != shape_name and name not in added and name not in present]
         if not names:
             break
         if not added:
@@ -554,11 +555,64 @@ def _with_target_shapes(shape_dictionary, dictionary, shape_name, required=()):
     return shape_dictionary, added
 
 
-def _value_shape(property_dictionary, dictionary):
+# The parameters whose values are lists of shapes, in the order in which they are combined with their shape
+LIST_PARAMETERS = (SH.xone, SH["and"], SH["or"])
+
+
+def _complete_shape(shape_dictionary, dictionary, shape_name, required=()):
+    """
+    Everything that a node of a shape is generated from: the shape combined with those of its sh:node (see
+    _with_node_shapes), with those that target the node (see _with_target_shapes; required: see there), and, for each of
+    its lists of shapes (it can have several, and each must hold), with one random choice of sh:xone and of sh:or, and
+    all shapes of sh:and. (One choice is enough for sh:or to hold; combining several could combine constraints that
+    contradict each other, e.g. two datatypes, so that none of them holds.) What is added can have classes, sh:node and
+    lists in turn, so this is repeated until nothing is added. Returns the shape (a combined copy, if anything was
+    added) and the names of the shapes that target the node.
+    """
+    targeting, used = [], dict.fromkeys(LIST_PARAMETERS, 0)
+    while True:
+        shape_dictionary = _with_node_shapes(shape_dictionary, dictionary)
+        # (Values of sh:in are used as they are, and for values of sh:node, this is done when the entity is generated.)
+        if (shape_dictionary.get(SH.path) is None
+                or not (parameter_values(shape_dictionary, SH.node) or shape_dictionary.get(URIRef(SH + "in")))):
+            shape_dictionary, added = _with_target_shapes(shape_dictionary, dictionary, shape_name, required, targeting)
+            targeting += added
+            shape_dictionary = _with_node_shapes(shape_dictionary, dictionary)
+        if all(len(parameter_values(shape_dictionary, parameter)) == used[parameter] for parameter in LIST_PARAMETERS):
+            return shape_dictionary, targeting
+        shape_dictionary = deepcopy(shape_dictionary)
+        for parameter in LIST_PARAMETERS:
+            lists = list(parameter_values(shape_dictionary, parameter))
+            for branches in lists[used[parameter]:]:
+                # choices that cannot be generated (unsupported paths) are not used
+                branches = [branch for branch in map(_branch_as_node_shape, branches) if branch is not None]
+                if parameter != SH["and"] and branches:
+                    branches = [random.choice(branches)]
+                for branch in branches:  # (copies, since the lists are still needed to check the data for sh:xone)
+                    merge_shape_dictionaries(shape_dictionary, deepcopy(branch))
+            used[parameter] = len(lists)
+
+
+def _shapes_in_lists(property_dictionary, dictionary):
+    """The shapes whose entities the values of a property can be because of its sh:and, sh:or and sh:xone."""
+    names = []
+    for parameter in LIST_PARAMETERS:
+        for branches in parameter_values(property_dictionary, parameter):
+            for branch in branches:
+                if branch.get(SH.path) is None:
+                    names += parameter_values(branch, SH.node)
+                    names += [name for c in parameter_values(branch, URIRef(SH["class"]))
+                              for name in _targeting_shapes(dictionary).get(c, ())]
+                    names += _shapes_in_lists(branch, dictionary)
+    return names
+
+
+def _value_shape(property_dictionary, dictionary, ancestors=()):
     """
     The shape of a property's values, if they are entities of a shape: the (first) shape of sh:node, or else the
     first shape that targets a class of the values (sh:class), or else the first shape that targets them as subjects
-    or objects of the last step of the path (see _value_targets). Used to limit recursion.
+    or objects of the last step of the path (see _value_targets), or else, of the shapes in its sh:and, sh:or and
+    sh:xone, the one that occurs most often on the path from the top-level entity (ancestors). Used to limit recursion.
     """
     shape = property_dictionary.get(SH.node)
     if shape is None:
@@ -567,6 +621,9 @@ def _value_shape(property_dictionary, dictionary):
                       for name in targeting.get(c, ())), None)
     if shape is None:
         shape = next(iter(_value_targets(property_dictionary, dictionary)), None)
+    if shape is None:
+        shape = max(dict.fromkeys(_shapes_in_lists(property_dictionary, dictionary)), default=None,
+                    key=lambda name: sum(name == other for other, _ in ancestors))
     return shape
 
 
@@ -1517,9 +1574,10 @@ def _remove_nodes_since(result, batchID, checkpoint):
 CHECKED_ATTEMPTS = 20
 
 
-def _generate_checked(xone_lists, negated_shapes, generate, result, dictionary, batchID):
+def _generate_checked(complete, choose_again, generate, result, dictionary, batchID):
     """
-    Generate data (an entity or a value, with generate()) for a shape with sh:xone or sh:not. For sh:xone, one choice
+    Generate data (an entity or a value, with generate(complete)) for a shape with sh:xone or sh:not (complete: see
+    _complete_shape; choose_again() gives it with new choices, for the next attempts). For sh:xone, one choice
     of each list is used, but the data can satisfy another choice as well (e.g. a choice that only limits a property,
     such as sh:maxCount 1, holds for a node without that property); and the data can satisfy a negated shape of
     sh:not. So the data is checked, and generated again until exactly one choice of each sh:xone list holds and no
@@ -1528,7 +1586,9 @@ def _generate_checked(xone_lists, negated_shapes, generate, result, dictionary, 
     """
     for attempt in range(CHECKED_ATTEMPTS):
         checkpoint = _checkpoint()
-        value = generate()
+        complete = choose_again() if attempt else complete
+        xone_lists, negated_shapes = parameter_values(complete[0], SH.xone), complete[0].get(SH["not"], [])
+        value = generate(complete)
         if value is None:
             return None  # postponed, or no value can be generated
         if (all(exactly_one_holds(conforms(result, value, choice, dictionary) for choice in choices) is not False
@@ -1685,7 +1745,7 @@ def _counting_value_at_limit(result, node, key, property_dictionary, current, en
     if there is none, and it is one that counts for the values further down, so generation ends.
     current: the property, realized for the steps through which the value is reached (see _value_property).
     """
-    shape = _value_shape(_qualified_value_shape(current, entry), dictionary)
+    shape = _value_shape(_qualified_value_shape(current, entry), dictionary, ancestors)
     earlier = _earlier_entities(ancestors, shape, node)
     if earlier is None:
         return None
@@ -1725,70 +1785,33 @@ def _counting_value_at_limit(result, node, key, property_dictionary, current, en
 
 def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictionary,
                             property_pair_constraint_components_parent, parent_class, batchID, final_attempt=False,
-                            ancestors=(), node_kind=None, checked=False, iri_form=None, incoming=None, iri=None,
+                            ancestors=(), node_kind=None, complete=None, iri_form=None, incoming=None, iri=None,
                             required=()):
     # initialization
     property_pair_constraint_components = []
     global COUNTER, BNODE_COUNTER
 
     # the shape as it was given: a property that is postponed is generated again from it later (with new choices of
-    # sh:or and sh:xone, which are combined with a copy of it below)
+    # sh:or and sh:xone, see _complete_shape)
     postponed_shape = shape_dictionary
 
-    # sh:node on a node shape: its entities conform to the shapes of sh:node as well
-    shape_dictionary = _with_node_shapes(shape_dictionary, dictionary)
-
-    # A node conforms to all shapes that target it, e.g. the shapes that target its classes. (For values of sh:node,
-    # this is done when the entity is generated, see below; values of sh:in are used as they are.)
-    class_shapes = []
-    if (shape_dictionary.get(SH.path) is None
-            or not (parameter_values(shape_dictionary, SH.node) or shape_dictionary.get(URIRef(SH + "in")))):
-        shape_dictionary, class_shapes = _with_target_shapes(shape_dictionary, dictionary, shape_name, required)
-        shape_dictionary = _with_node_shapes(shape_dictionary, dictionary)
+    # the shape with all shapes that apply to the node too (class_shapes: those that target it) and the choices of its
+    # lists of shapes
+    checked = complete is not None
+    shape_dictionary, class_shapes = complete or _complete_shape(shape_dictionary, dictionary, shape_name, required)
 
     # sh:xone: exactly one choice of each list must hold; sh:not: no negated shape may hold. The generated data is
     # checked (see _generate_checked).
-    xone_lists = parameter_values(shape_dictionary, URIRef(SH['xone']))
+    xone_lists = parameter_values(shape_dictionary, SH.xone)
     negated_shapes = shape_dictionary.get(SH["not"], [])
     if (xone_lists or negated_shapes) and not checked:
-        return _generate_checked(xone_lists, negated_shapes, lambda: dictionary_to_rdf_graph(
-            postponed_shape, shape_name, result, parent, dictionary, property_pair_constraint_components_parent,
-            parent_class, batchID, final_attempt, ancestors, node_kind, checked=True, iri_form=iri_form,
-            incoming=incoming, iri=iri, required=required), result,
-            dictionary, batchID)
-
-    # A shape can have several sh:xone, sh:and and sh:or lists, and each of them must hold, so each list is used.
-    # (The lists are read from the copy, so that merging never changes the shared shape dictionaries.)
-
-    # if there is a sh:xone for this dict, choose one of the choices and merge it with the existing properties
-    if shape_dictionary.get(URIRef(SH['xone'])):
-        shape_dictionary = deepcopy(shape_dictionary)
-        for sh_xone in parameter_values(shape_dictionary, URIRef(SH['xone'])):
-            choice = _branch_as_node_shape(random.choice(sh_xone))
-            if choice is not None:
-                merge_shape_dictionaries(shape_dictionary, choice)
-
-    # if there is a sh:and for this dict, merge all the choices  with the existing properties
-    if shape_dictionary.get(URIRef(SH['and'])):
-        shape_dictionary = deepcopy(shape_dictionary)
-        for sh_and in parameter_values(shape_dictionary, URIRef(SH['and'])):
-            for choice in sh_and:
-                choice = _branch_as_node_shape(choice)
-                if choice is not None:
-                    merge_shape_dictionaries(shape_dictionary, choice)
-
-    # if there is a sh:or for this dict, choose one of the choices and merge it with the existing properties. (One is
-    # enough for sh:or to hold; combining several could combine constraints that contradict each other, e.g. two
-    # datatypes, so that none of them holds.) Choices that cannot be generated (unsupported paths) are not used.
-    if shape_dictionary.get(URIRef(SH['or'])):
-        shape_dictionary = deepcopy(shape_dictionary)
-        for sh_or in parameter_values(shape_dictionary, URIRef(SH['or'])):
-            choices = [choice for choice in map(_branch_as_node_shape, sh_or) if choice is not None]
-            if choices:
-                merge_shape_dictionaries(shape_dictionary, random.choice(choices))
-
-    # a shape of sh:and, sh:or or sh:xone can itself have sh:node
-    shape_dictionary = _with_node_shapes(shape_dictionary, dictionary)
+        return _generate_checked(
+            (shape_dictionary, class_shapes),
+            lambda: _complete_shape(postponed_shape, dictionary, shape_name, required),
+            lambda chosen: dictionary_to_rdf_graph(
+                postponed_shape, shape_name, result, parent, dictionary, property_pair_constraint_components_parent,
+                parent_class, batchID, final_attempt, ancestors, node_kind, complete=chosen, iri_form=iri_form,
+                incoming=incoming, iri=iri, required=required), result, dictionary, batchID)
 
     # The node is created once the shape is complete (its node kind and classes can come from the shapes above)
 
@@ -1800,16 +1823,17 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
     # The node is the value (of a property shape, or the entity of a node shape), unless the value comes from
     # elsewhere (an entity of sh:node, a value of sh:in) or is a literal. Its sh:pattern, sh:minLength and
     # sh:maxLength (iri_form: those of the property, for an entity of sh:node) then constrain its IRI.
-    value_node = bool(shape_name or kinds & {SH.IRI, SH.BlankNodeOrIRI, SH.IRIOrLiteral} or _classes(shape_dictionary)
-                      or shape_dictionary.get("properties") or _ends_with_inverse_step(shape_dictionary))
-    if shape_dictionary.get(SH.path) is not None and (parameter_values(shape_dictionary, SH.node)
-                                                       or shape_dictionary.get(URIRef(SH + "in"))):
-        value_node = False
+    from_elsewhere = shape_dictionary.get(SH.path) is not None and bool(
+        parameter_values(shape_dictionary, SH.node) or shape_dictionary.get(URIRef(SH + "in")))
+    value_node = not from_elsewhere and bool(
+        shape_name or kinds & {SH.IRI, SH.BlankNodeOrIRI, SH.IRIOrLiteral} or _classes(shape_dictionary)
+        or shape_dictionary.get("properties") or _ends_with_inverse_step(shape_dictionary))
     form = _iri_form(shape_dictionary, iri_form) if value_node else None
 
     # Entities of a named shape are IRIs, and other nodes (e.g. values with nested properties) blank nodes, unless
     # the node kind requires the other kind, or the IRI must have a certain form
-    if iri is not None:  # an entity of a top-level shape or a population (see NamingPlan)
+    if iri is not None and not blank and form is None:
+        # an entity of a top-level shape or a population (see NamingPlan; sh:or and sh:xone can choose another form)
         node = _named_entity_iri(result, iri)
     elif (shape_name or kinds & {SH.IRI, SH.IRIOrLiteral} or form is not None) and not blank:
         node = _new_entity_iri(result, batchID, form, _nested_name(shape_name, class_shapes, shape_dictionary))
@@ -1821,8 +1845,9 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
         _link_to_shape(result, node, shape_name, _allows_the_link_to_its_shape(shape_dictionary))
 
     # the generated entities on the path from the top-level entity to this one, with their shapes (see _earlier_entities)
-    for name in ([shape_name] if shape_name else []) + class_shapes:
-        ancestors = ancestors + ((name, node),)
+    if not from_elsewhere:
+        for name in ([shape_name] if shape_name else []) + class_shapes:
+            ancestors = ancestors + ((name, node),)
 
     # The entity (or, for a property shape, each value) is an instance of every class given with sh:targetClass and
     # sh:class (all of them must hold). The classes are added to the value that is returned (see typed), which is
@@ -2012,7 +2037,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
             # Recursion: if the values are entities of a shape that already occurs RECURSION_LIMIT times on the path
             # from the top-level entity, generate only the required number of values, using earlier entities of that
             # shape where possible (e.g. a cycle P2 knows P1), so that generation ends
-            value_shape_name = _value_shape(value, dictionary)
+            value_shape_name = _value_shape(value, dictionary, ancestors)
             earlier = _earlier_entities(ancestors, value_shape_name, node)
             if earlier is not None and linked_back:
                 # the entity that this node is a value of is already one of the values (see _counts)
@@ -2093,7 +2118,7 @@ def dictionary_to_rdf_graph(shape_dictionary, shape_name, result, parent, dictio
                 if current is not value:
                     # the shape of the value can come from another property of the node too (e.g. that of ex:p for a
                     # value of ex:p+), so the recursion can be at its limit only for this value
-                    value_shape_name = _value_shape(current, dictionary)
+                    value_shape_name = _value_shape(current, dictionary, ancestors)
                     earlier = _earlier_entities(ancestors, value_shape_name, node)
                     if earlier is not None:
                         if i >= sh_min_count:

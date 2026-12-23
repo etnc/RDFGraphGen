@@ -120,7 +120,7 @@ RDFGraphGen generates data for the constraints of SHACL Core, except for those l
 | Value range | `sh:minInclusive`, `sh:minExclusive`, `sh:maxInclusive`, `sh:maxExclusive`, for numbers, dates and times, and durations |
 | String-based | `sh:minLength`, `sh:maxLength`, `sh:pattern`, `sh:languageIn`, `sh:uniqueLang`; lengths and patterns also apply to IRIs (which are then generated from the pattern) and to values of other datatypes |
 | Property pairs | `sh:equals`, `sh:disjoint`, `sh:lessThan`, `sh:lessThanOrEquals` |
-| Logical | `sh:and`, `sh:or`, `sh:xone`, `sh:not` (see the limitations below) |
+| Logical | `sh:and`, `sh:or`, `sh:xone`, also nested: an entity or value is generated for all shapes of `sh:and` and for one random choice of each `sh:or` and `sh:xone`. `sh:not` (see the limitations below) |
 | Shape-based | `sh:node`, `sh:property`, `sh:qualifiedValueShape` with `sh:qualifiedMinCount`, `sh:qualifiedMaxCount` and `sh:qualifiedValueShapesDisjoint` |
 | Other | `sh:closed` with `sh:ignoredProperties`, `sh:hasValue`, `sh:in` |
 | Not used | `sh:name`, `sh:description`, `sh:order`, `sh:group`, `sh:defaultValue`, `sh:severity`, `sh:message`, `sh:deactivated` (the data follows deactivated shapes too) |

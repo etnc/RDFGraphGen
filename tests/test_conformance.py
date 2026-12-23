@@ -954,6 +954,145 @@ CASES = [
     case("two-xone-lists", """ex:S a sh:NodeShape ;
             sh:xone ( [ sh:property [ sh:path ex:a ; sh:minCount 1 ] ] [ sh:property [ sh:path ex:b ; sh:minCount 1 ] ] ) ;
             sh:xone ( [ sh:property [ sh:path ex:c ; sh:minCount 1 ] ] [ sh:property [ sh:path ex:d ; sh:minCount 1 ] ] ) ."""),
+    # the shapes that target a class of a shape in sh:and, sh:or or sh:xone apply to its instances too
+    case("or-of-classes", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("and-of-classes", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:and ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("xone-of-classes", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:xone ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("or-of-a-class-and-a-datatype", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 2 ;
+                          sh:or ( [ sh:class ex:D ] [ sh:datatype xsd:string ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] ."""),
+    case("or-of-classes-with-other-constraints", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:D ; sh:nodeKind sh:IRI ]
+                                  [ sh:class ex:E ; sh:property [ sh:path ex:z ; sh:minCount 2 ] ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("or-of-classes-with-negated-classes", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:D ; sh:not [ sh:class ex:E ] ] [ sh:class ex:E ; sh:not [ sh:class ex:D ] ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("or-of-classes-on-values-of-a-shape", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:node ex:XS ; sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] .
+            ex:XS a sh:NodeShape ; sh:property [ sh:path ex:x ; sh:minCount 1 ] ."""),
+    case("or-of-classes-on-a-node-shape", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ] ; sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("xone-of-classes-on-a-node-shape", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ] ; sh:xone ( [ sh:class ex:D ] [ sh:class ex:E ] ) .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("or-of-a-class-of-blank-nodes-on-a-node-shape", """ex:S a sh:NodeShape ; sh:or ( [ sh:class ex:D ] ) .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:nodeKind sh:BlankNode ; sh:property [ sh:path ex:d ; sh:minCount 1 ] ."""),
+    case("or-of-node-kinds-and-patterns-on-a-node-shape", """ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:minCount 1 ] ;
+            sh:or ( [ sh:nodeKind sh:BlankNode ] [ sh:pattern "^http://example[.]org/s/[0-9]{5}$" ] ) ."""),
+    case("or-of-classes-in-a-qualifiedValueShape", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:qualifiedMinCount 2 ;
+                          sh:qualifiedValueShape [ sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("or-of-classes-of-a-sequence-path", """ex:S a sh:NodeShape ; sh:property [ sh:path ( ex:p ex:q ) ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("or-of-classes-of-a-reverse-path", """ex:S a sh:NodeShape ; sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("or-of-classes-and-a-shape-that-targets-the-values", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] .
+            ex:OS a sh:NodeShape ; sh:targetObjectsOf ex:p ; sh:property [ sh:path ex:o ; sh:minCount 1 ] ."""),
+    case("xone-of-classes-one-of-which-needs-the-other", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:xone ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:class ex:E ."""),
+    # those shapes can have sh:node, sh:not and lists of shapes in turn, and the lists can be nested
+    case("or-of-classes-whose-shapes-have-lists", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:or ( [ sh:path ex:a ; sh:minCount 1 ] [ sh:path ex:b ; sh:minCount 1 ] ) .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:xone ( [ sh:path ex:a ; sh:minCount 1 ] [ sh:path ex:b ; sh:minCount 1 ] ) ."""),
+    case("or-of-classes-whose-shapes-have-sh-node-and-sh-not", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:node ex:XS .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 0 ; sh:maxCount 3 ] ;
+                sh:not [ sh:path ex:e ; sh:minCount 2 ] .
+            ex:XS a sh:NodeShape ; sh:property [ sh:path ex:x ; sh:minCount 1 ] ."""),
+    case("node-with-sh-not-and-a-shape-that-targets-the-values", """ex:S a sh:NodeShape ;
+            sh:property [ sh:path ex:p ; sh:node ex:T ; sh:minCount 1 ] .
+            ex:T a sh:NodeShape ; sh:property [ sh:path ex:t ; sh:minCount 1 ; sh:maxCount 3 ] ;
+                sh:not [ sh:path ex:t ; sh:minCount 2 ] .
+            ex:OS a sh:NodeShape ; sh:targetObjectsOf ex:p ; sh:property [ sh:path ex:o ; sh:minCount 1 ] ."""),
+    case("lists-of-classes-in-lists", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:xone ( [ sh:and ( [ sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] ) ] ) ] [ sh:datatype xsd:string ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:e ; sh:minCount 1 ] ."""),
+    case("xone-in-an-and", """ex:S a sh:NodeShape ; sh:and ( [ sh:xone ( [ sh:path ex:a ; sh:minCount 2 ] [ sh:path ex:b ; sh:minCount 2 ] ) ] ) ."""),
+    # recursion through the classes and shapes in the lists
+    case("recursion-through-the-class-in-an-or", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:C ] ) ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-through-the-class-in-an-and", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:and ( [ sh:class ex:C ] ) ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-through-the-class-in-a-xone", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:xone ( [ sh:class ex:C ] ) ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-through-the-class-in-nested-lists", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:or ( [ sh:and ( [ sh:class ex:C ] ) ] ) ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-a-property-in-an-or", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:path ex:q ; sh:class ex:C ; sh:minCount 1 ] ) ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-through-the-second-class-in-an-or", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 3 ;
+                          sh:or ( [ sh:class ex:D ] [ sh:class ex:C ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-the-second-class-in-an-or-of-an-alternative-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:p ex:q ) ] ; sh:minCount 3 ;
+                          sh:or ( [ sh:class ex:D ] [ sh:class ex:C ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-the-second-class-in-an-or-in-a-qualifiedValueShape", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:qualifiedMinCount 3 ;
+                          sh:qualifiedValueShape [ sh:or ( [ sh:class ex:D ] [ sh:class ex:C ] ) ] ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-the-classes-in-lists-of-several-shapes", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:E ] [ sh:class ex:D ] ) ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:q ; sh:minCount 1 ; sh:or ( [ sh:class ex:C ] [ sh:class ex:E ] ) ] .
+            ex:ES a sh:NodeShape ; sh:targetClass ex:E ; sh:property [ sh:path ex:r ; sh:minCount 1 ; sh:xone ( [ sh:class ex:D ] [ sh:class ex:C ] ) ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-the-class-in-an-or-with-a-maximum-on-the-reverse-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:or ( [ sh:class ex:C ] [ sh:class ex:D ] ) ] ;
+            sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:maxCount 1 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-through-sh-node-in-an-or", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:node ex:S ] ) ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-through-sh-node-in-an-and", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:and ( [ sh:node ex:S ] ) ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-through-sh-node-in-an-or-on-the-node-shape", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ] ; sh:or ( [ sh:node ex:S ] [ sh:path ex:q ; sh:minCount 1 ] ) .""",
+         IGNORE_RECURSION_WARNING),
+    case("own-class-in-the-shape-of-sh-node-in-an-or", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:node ex:DS ] ) ] .
+            ex:DS a sh:NodeShape ; sh:class ex:C .""", IGNORE_RECURSION_WARNING),
+    # the values are entities of sh:node, although the shapes for their class are known before the choice of sh:or
+    case("own-class-and-sh-node-in-an-or", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:class ex:C ; sh:or ( [ sh:node ex:XS ] ) ] .
+            ex:XS a sh:NodeShape ; sh:property [ sh:path ex:x ; sh:minCount 1 ] .""", IGNORE_RECURSION_WARNING),
     case("not", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:datatype xsd:integer ;
             sh:minInclusive 1 ; sh:maxInclusive 3 ; sh:not [ sh:in (1 2) ] ] ."""),
     case("not-leaves-one-value-of-a-range", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:datatype xsd:integer ;
