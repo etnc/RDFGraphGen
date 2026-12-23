@@ -701,6 +701,112 @@ def test_recursion_through_many_qualified_shapes_uses_the_entities_that_count_fo
         assert entity not in values
 
 
+def test_recursion_through_many_properties_uses_the_entities_that_satisfy_their_constraints():
+    # as above, for values that all must be instances of a second class, a different one for each property
+    classes = "DEFGH"
+    values = " ".join(f"sh:property [ sh:path ex:p{c} ; sh:class ex:C , ex:{c} ; sh:minCount 1 ; sh:maxCount 1 ] ;"
+                      for c in classes)
+    graph = generate_graph(parse_turtle(f"ex:S a sh:NodeShape ; sh:targetClass ex:C ; {values} sh:nodeKind sh:IRI ."),
+                           1, seed=1)
+    entities = set(graph.subjects(RDF.type, URIRef("http://example.org/C")))
+    assert 10 < len(entities) < 100
+    for entity in entities:
+        for c in classes:
+            value, = graph.objects(entity, URIRef(f"http://example.org/p{c}"))
+            assert value != entity and (value, RDF.type, URIRef(f"http://example.org/{c}")) in graph
+
+
+@pytest.mark.filterwarnings("ignore:Warning, A Recursive Shape")
+@pytest.mark.parametrize("constraints", [
+    "sh:class ex:C", "sh:node ex:S", "sh:class ex:C ; sh:nodeKind sh:BlankNodeOrIRI",
+    "sh:class ex:C ; sh:disjoint ex:other", "sh:class ex:C ; sh:not [ sh:class ex:E ]",
+    "sh:class ex:C ; sh:property [ sh:path ex:kind ; sh:minCount 1 ]",
+    "sh:or ( [ sh:class ex:C ] [ sh:class ex:C , ex:E ] )", "sh:and ( [ sh:class ex:C ] [ sh:node ex:S ] )",
+    "sh:xone ( [ sh:class ex:C ] [ sh:class ex:C , ex:E ] )",
+])
+def test_at_the_recursion_limit_an_earlier_entity_that_satisfies_the_constraints_is_used(constraints):
+    shapes = parse_turtle(f"""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:kind ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:q ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:p ; {constraints} ; sh:minCount 1 ; sh:maxCount 1 ] .
+    """)
+    for seed in range(3):
+        graph = generate_graph(shapes, 1, seed=seed)
+        # three levels of entities with two values each, and no more
+        assert len(set(graph.subjects(URIRef("http://example.org/q")))) == 1 + 2 + 4
+
+
+@pytest.mark.filterwarnings("ignore:Warning, A Recursive Shape")
+def test_at_the_recursion_limit_a_property_that_waits_for_another_one_gets_no_more_values_than_it_needs():
+    # ex:p is generated after ex:knows, since its values must not be those of ex:knows
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:class ex:C , ex:E ; sh:minCount 1 ; sh:maxCount 3 ; sh:disjoint ex:knows ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 1 ] .
+    """)
+    p, limit = URIRef("http://example.org/p"), rdf_graph_generator.RECURSION_LIMIT
+    for seed in range(10):
+        graph = generate_graph(shapes, 1, seed=seed)
+        level = set(graph.subjects(SH.description, URIRef("http://example.org/S")))
+        for _ in range(limit - 1):
+            level = {value for entity in level for value in graph.objects(entity, URIRef("http://example.org/knows"))}
+        # no earlier entity on this path is an ex:E, so the last one gets a new value of ex:p, and only the one it needs
+        assert level and all(len(set(graph.objects(entity, p))) == 1 for entity in level)
+
+
+@pytest.mark.filterwarnings("error:At the recursion limit", "ignore:Warning, A Recursive Shape")
+def test_with_closure_an_entity_of_the_subgraph_is_linked_again_at_the_last_limit_without_a_warning():
+    shapes = parse_turtle("""
+        ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C , ex:E ; sh:minCount 3 ;
+                          sh:qualifiedValueShape [ sh:class ex:D ] ; sh:qualifiedMinCount 1 ] .
+    """)
+    for seed in range(4):
+        assert len(generate_graph(shapes, 1, seed=seed, close=True)) > 100
+
+
+@pytest.mark.filterwarnings("ignore:The property path")
+@pytest.mark.parametrize("constraints, expected", [
+    ("sh:class ex:C", True), ("sh:class ex:C , ex:D", False), ("sh:node ex:S", True), ("sh:node ex:Kind", True),
+    ("sh:node ex:OtherKind", False), ("sh:node ex:Itself", None), ("sh:nodeKind sh:IRI", True),
+    ("sh:nodeKind sh:BlankNode", False), ("sh:in ( ex:entity ex:a )", True), ('sh:pattern "^urn:"', False),
+    # properties: with all values, with a part of their values, without values yet, and not of the entity
+    ('sh:property [ sh:path ex:kind ; sh:hasValue "a" ]', True),
+    ("sh:property [ sh:path ex:kind ; sh:minCount 2 ]", False),
+    ("sh:property [ sh:path ex:q ; sh:maxCount 1 ]", None), ("sh:property [ sh:path ex:later ; sh:maxCount 1 ]", None),
+    ("sh:property [ sh:path ex:none ; sh:minCount 1 ]", False),
+    ("sh:property [ sh:path ex:none ; sh:maxCount 1 ]", None),
+    ("sh:not [ sh:class ex:D ]", True), ("sh:not [ sh:class ex:C ]", False),
+    ("sh:not [ sh:path ex:q ; sh:maxCount 1 ]", None),
+    ("sh:and ( [ sh:class ex:C ] [ sh:class ex:D ] )", False),
+    ("sh:and ( [ sh:class ex:C ] [ sh:nodeKind sh:IRI ] )", True),
+    ("sh:or ( [ sh:class ex:C ] [ sh:class ex:D ] )", True), ("sh:or ( [ sh:class ex:D ] [ sh:class ex:E ] )", False),
+    ("sh:or ( [ sh:class ex:D ] [ sh:path ex:q ; sh:maxCount 1 ] )", None),
+    ("sh:xone ( [ sh:class ex:C ] [ sh:class ex:D ] )", True),
+    ("sh:xone ( [ sh:class ex:C ] [ sh:nodeKind sh:IRI ] )", False),
+    # not checked
+    ("sh:class ex:C ; sh:closed true", None),
+    ("sh:class ex:C ; sh:property [ sh:path [ ex:notAPath ex:a ] ; sh:minCount 1 ]", None),
+])
+def test_what_is_known_about_an_entity_before_it_is_finished(constraints, expected, monkeypatch):
+    dictionary = generate_dictionary_from_shapes_graph(parse_turtle(f"""
+        ex:S a sh:NodeShape ; sh:property [ sh:path ex:kind ] ; sh:property [ sh:path ex:q ] ;
+            sh:property [ sh:path ex:later ] .
+        ex:Kind a sh:NodeShape ; sh:property [ sh:path ex:kind ; sh:minCount 1 ] .
+        ex:OtherKind a sh:NodeShape ; sh:property [ sh:path ex:kind ; sh:in ( "b" ) ] .
+        ex:Itself a sh:NodeShape ; sh:or ( [ sh:node ex:Itself ] [ sh:class ex:D ] ) .
+        ex:Value a sh:NodeShape ; {constraints} .
+    """))
+    ex = "http://example.org/"
+    entity, kind, q = URIRef(ex + "entity"), URIRef(ex + "kind"), URIRef(ex + "q")
+    graph = Graph().add((entity, kind, Literal("a"))).add((entity, q, Literal(1)))
+    record = {"properties": dictionary[URIRef(ex + "S")]["properties"], "classes": [URIRef(ex + "C")],
+              "names": [URIRef(ex + "S")], "values": {kind: 1, q: 2}, "planned": {kind, q}}
+    monkeypatch.setitem(rdf_graph_generator._UNFINISHED, entity, record)
+    assert rdf_graph_generator._will_conform(graph, entity, dictionary[URIRef(ex + "Value")], dictionary) is expected
+
+
 @pytest.mark.filterwarnings("ignore:At the recursion limit")  # there can be other ones than the expected one
 @pytest.mark.parametrize("path, reverse, message", [
     # entities of the subgraph that are finished are used only for paths of one step
@@ -781,7 +887,7 @@ def test_above_the_recursion_limit_the_values_that_count_are_new_entities():
                       sh:qualifiedMaxCount 0 ]""", "No value of http://example.org/p that counts"),
     ("""sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 1 ;
                       sh:qualifiedValueShape [ sh:nodeKind sh:BlankNodeOrIRI ] ; sh:qualifiedMaxCount 0 ]""",
-     "any earlier entity of <http://example.org/S> as another value of http://example.org/p can exceed"),
+     "an earlier entity of <http://example.org/S> is used as another value of http://example.org/p, although"),
 ])
 def test_qualified_shapes_that_no_value_can_satisfy_do_not_multiply_the_attempts(properties, message, monkeypatch):
     # the shape uses itself, so that each attempt for a value includes the attempts for its own values

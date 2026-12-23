@@ -1093,6 +1093,166 @@ CASES = [
             sh:property [ sh:path ex:p ; sh:minCount 1 ;
                           sh:class ex:C ; sh:or ( [ sh:node ex:XS ] ) ] .
             ex:XS a sh:NodeShape ; sh:property [ sh:path ex:x ; sh:minCount 1 ] .""", IGNORE_RECURSION_WARNING),
+    # at the recursion limit, an earlier entity is a value only if it satisfies all constraints on the value
+    case("recursion-limit-with-a-node-kind", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:nodeKind sh:IRI ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:nodeKind sh:BlankNode ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-two-classes", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C , ex:D ; sh:minCount 1 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-two-classes-of-a-sequence-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ( ex:p ex:q ) ; sh:class ex:C , ex:E ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-two-classes-of-an-alternative-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path [ sh:alternativePath ( ex:p ex:q ) ] ; sh:class ex:C , ex:E ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-two-classes-of-a-one-or-more-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:class ex:C , ex:E ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-two-classes-and-a-maximum-on-the-reverse-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C , ex:E ; sh:minCount 1 ] ;
+            sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:maxCount 2 ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-two-classes-and-a-qualifiedValueShape", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C , ex:E ; sh:qualifiedValueShape [ sh:class ex:D ] ; sh:qualifiedMinCount 1 ; sh:minCount 2 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-two-classes-of-a-closed-shape", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:closed true ; sh:ignoredProperties ( rdf:type ) ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C , ex:E ; sh:minCount 1 ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-two-shapes-of-sh-node", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:knows ; sh:node ex:S ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:p ; sh:node ex:S , ex:XS ; sh:minCount 1 ] .
+            ex:XS a sh:NodeShape ; sh:property [ sh:path ex:x ; sh:minCount 1 ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-a-value-of-a-property-that-is-known", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:kind ; sh:in ( "a" "b" ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ;
+                          sh:property [ sh:path ex:kind ; sh:hasValue "a" ] ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-a-value-of-a-property-that-is-not-known-yet", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ;
+                          sh:property [ sh:path ex:kind ; sh:hasValue "a" ] ] ;
+            sh:property [ sh:path ex:kind ; sh:in ( "a" "b" ) ; sh:minCount 1 ; sh:maxCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-values-of-two-properties", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:kind ; sh:in ( "a" "b" ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ;
+                          sh:property [ sh:path ex:kind ; sh:hasValue "a" ] ] ;
+            sh:property [ sh:path ex:q ; sh:class ex:C ; sh:minCount 1 ;
+                          sh:property [ sh:path ex:kind ; sh:hasValue "b" ] ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-a-number-of-values-of-a-property", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:property [ sh:path ex:z ; sh:minCount 2 ] ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-a-pattern", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:nodeKind sh:IRI ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:pattern "^http://example[.]org/p/[0-9]{5}$" ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-not", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:kind ; sh:in ( "a" "b" ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ;
+                          sh:not [ sh:property [ sh:path ex:kind ; sh:hasValue "a" ] ] ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-an-or-of-a-class-with-a-node-kind", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:or ( [ sh:class ex:C ; sh:nodeKind sh:IRI ] ) ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-an-or-of-a-class-with-a-value-of-a-property", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:kind ; sh:in ( "a" "b" ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:minCount 1 ;
+                          sh:or ( [ sh:class ex:C ; sh:property [ sh:path ex:kind ; sh:hasValue "a" ] ] ) ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-an-and-of-two-classes", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:and ( [ sh:class ex:C ] [ sh:class ex:D ] ) ; sh:minCount 1 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-a-class-and-an-or-of-other-shapes", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:or ( [ sh:node ex:XS ] [ sh:class ex:D ] ) ; sh:minCount 2 ] .
+            ex:DS a sh:NodeShape ; sh:targetClass ex:D ; sh:property [ sh:path ex:d ; sh:minCount 1 ] .
+            ex:XS a sh:NodeShape ; sh:property [ sh:path ex:x ; sh:minCount 1 ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-a-shape-that-targets-the-values", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ] .
+            ex:OS a sh:NodeShape ; sh:targetObjectsOf ex:p ; sh:property [ sh:path ex:o ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-a-shape-that-targets-the-values-of-a-reverse-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path [ sh:inversePath ex:q ] ; sh:class ex:C ; sh:minCount 1 ] .
+            ex:OS a sh:NodeShape ; sh:targetSubjectsOf ex:q ; sh:property [ sh:path ex:o ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-disjoint", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:disjoint ex:knows ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-disjoint-from-a-later-property", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:disjoint ex:knows ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-disjoint-from-a-later-property-and-two-classes", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:class ex:C , ex:E ; sh:disjoint ex:knows ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-disjoint-with-a-reverse-path", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:class ex:C ; sh:disjoint ex:knows ; sh:minCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-a-xone-that-earlier-entities-can-break", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:kind ; sh:in ( "a" "b" ) ; sh:minCount 1 ; sh:maxCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ;
+                          sh:xone ( [ sh:property [ sh:path ex:kind ; sh:hasValue "a" ] ] [ sh:nodeKind sh:IRI ] ) ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-a-maximum-that-an-earlier-entity-can-exceed", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 3 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 1 ;
+                          sh:property [ sh:path ex:knows ; sh:maxCount 1 ] ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-disjoint-from-a-later-property-and-two-values", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:disjoint ex:knows ; sh:minCount 2 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-disjoint-and-values-that-are-not-known-yet", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:disjoint ex:knows ; sh:minCount 1 ;
+                          sh:property [ sh:path ex:kind ; sh:hasValue "a" ] ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:kind ; sh:in ( "a" "b" ) ; sh:minCount 1 ; sh:maxCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-disjoint-and-a-maximum-of-the-property-itself", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:disjoint ex:knows ; sh:minCount 1 ;
+                          sh:property [ sh:path ex:p ; sh:maxCount 2 ] ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-disjoint-qualifiedValueShapes-that-are-not-known-yet", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:qualifiedValueShape [ sh:class ex:C ] ; sh:qualifiedMinCount 1 ;
+                          sh:qualifiedValueShapesDisjoint true ] ;
+            sh:property [ sh:path ex:p ; sh:qualifiedValueShape [ sh:property [ sh:path ex:kind ; sh:hasValue "a" ] ] ;
+                          sh:qualifiedMinCount 1 ; sh:qualifiedValueShapesDisjoint true ] ;
+            sh:property [ sh:path ex:kind ; sh:in ( "a" "b" ) ; sh:minCount 1 ; sh:maxCount 1 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-equals-to-a-property-with-more-constraints", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:other ; sh:class ex:C ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C , ex:E ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:equals ex:knows ] .""", IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-equals-to-a-later-property-with-more-constraints", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:other ; sh:class ex:C ; sh:minCount 1 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:equals ex:knows ] ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C , ex:E ; sh:minCount 1 ; sh:maxCount 2 ] .""",
+         IGNORE_RECURSION_WARNING),
+    case("recursion-limit-with-sh-equals", """ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+            sh:property [ sh:path ex:knows ; sh:class ex:C ; sh:minCount 1 ; sh:maxCount 2 ] ;
+            sh:property [ sh:path ex:p ; sh:class ex:C ; sh:equals ex:knows ] .""", IGNORE_RECURSION_WARNING),
     case("not", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:datatype xsd:integer ;
             sh:minInclusive 1 ; sh:maxInclusive 3 ; sh:not [ sh:in (1 2) ] ] ."""),
     case("not-leaves-one-value-of-a-range", """ex:S a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:datatype xsd:integer ;
